@@ -1,43 +1,61 @@
 'use client';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import { toPngBlob } from '@/lib/image-prep';
 import { IMAGE_EXTENSIONS, isAllowedImageType } from '@/lib/limits';
 import { CODE_LENGTHS } from '@/lib/code-generator';
+import { decryptBlob, decryptText, keyFromSecret, type E2EKey } from '@/lib/e2e';
+import type { ClaimResponse } from '@/lib/transfer-types';
 import { FileTile } from './SendSection';
 import { useKeyboardDock } from '@/hooks/useKeyboardDock';
 
+/** A code (and maybe an encryption key) that arrived through a link or QR code. */
+export type IncomingLink = { id: number; code: string; secret: string | null };
+
+type ReceivedFile = { blob: Blob; url: string; name: string };
+
 type Result =
-  | { kind: 'text'; text: string }
-  | { kind: 'image'; blob: Blob; url: string; fileName: string }
-  | { kind: 'file'; blob: Blob; url: string; fileName: string };
+  | { kind: 'text'; text: string; encrypted: boolean }
+  | { kind: 'image' | 'file'; files: ReceivedFile[]; encrypted: boolean };
 
 const isCompleteLength = (code: string) => (CODE_LENGTHS as readonly number[]).includes(code.length);
 
-export function ReceiveSection({ active = true }: { active?: boolean }) {
+export function ReceiveSection({ active = true, incoming }: { active?: boolean; incoming?: IncomingLink | null }) {
   const [code, setCode] = useState('');
   const [status, setStatus] = useState<'idle' | 'loading' | 'success' | 'error'>('idle');
+  const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
   const [result, setResult] = useState<Result | null>(null);
   const [errorMsg, setErrorMsg] = useState('');
   const [notice, setNotice] = useState('');
   const inputRef = useRef<HTMLInputElement>(null);
   const dockRef = useRef<HTMLDivElement>(null);
   const noticeTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  // The code as currently typed, so answers for an older, shorter code can be ignored.
+  const typedRef = useRef('');
 
   // On phones, keep the code field just above the on-screen keyboard.
   useKeyboardDock(dockRef, active && status !== 'success');
 
   // Put the cursor in the code field when this tab is opened.
   useEffect(() => {
-    if (active && status !== 'success') inputRef.current?.focus({ preventScroll: true });
-  }, [active, status]);
+    if (active && status !== 'success' && !incoming) inputRef.current?.focus({ preventScroll: true });
+  }, [active, status, incoming]);
 
-  // Free the object URL when the result is replaced or the section unmounts.
+  // Free object URLs when the result is replaced or the section unmounts.
   useEffect(() => {
     if (!result || result.kind === 'text') return;
-    return () => URL.revokeObjectURL(result.url);
+    return () => result.files.forEach((f) => URL.revokeObjectURL(f.url));
   }, [result]);
 
   useEffect(() => () => clearTimeout(noticeTimer.current), []);
+
+  // A link or QR code opened this page: receive straight away.
+  useEffect(() => {
+    if (!incoming) return;
+    setCode(incoming.code);
+    typedRef.current = incoming.code;
+    retrieve(incoming.code, incoming.secret);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [incoming?.id]);
 
   const flash = (message: string) => {
     setNotice(message);
@@ -45,40 +63,46 @@ export function ReceiveSection({ active = true }: { active?: boolean }) {
     noticeTimer.current = setTimeout(() => setNotice(''), 2000);
   };
 
-  // The code as currently typed, so answers for an older, shorter code can be ignored.
-  const typedRef = useRef('');
-
-  const retrieve = async (code: string) => {
+  const retrieve = async (code: string, secret: string | null = null) => {
     if (!isCompleteLength(code)) return;
     setStatus('loading');
     setErrorMsg('');
     setNotice('');
+    setProgress(null);
 
     try {
-      const res = await fetch(`/api/transfers/${code}/claim`, { method: 'POST', cache: 'no-store' });
-      const kind = res.headers.get('X-Transfer-Kind');
-
-      if (res.ok && kind === 'image') {
-        const blob = await res.blob();
-        const type = blob.type || res.headers.get('Content-Type') || 'image/png';
-        const ext = isAllowedImageType(type) ? IMAGE_EXTENSIONS[type] : 'png';
-        setResult({ kind: 'image', blob, url: URL.createObjectURL(blob), fileName: `copify-${code}.${ext}` });
-        setStatus('success');
-        return;
-      }
-
-      if (res.ok && kind === 'file') {
-        const blob = await res.blob();
-        const encoded = res.headers.get('X-File-Name');
-        const fileName = encoded ? decodeURIComponent(encoded) : `copify-${code}`;
-        setResult({ kind: 'file', blob, url: URL.createObjectURL(blob), fileName });
-        setStatus('success');
-        return;
-      }
-
-      const data = await res.json();
+      const key: E2EKey | null = secret ? await keyFromSecret(secret) : null;
+      const res = await fetch(`/api/transfers/${code}/claim`, {
+        method: 'POST',
+        cache: 'no-store',
+        headers: key ? { 'x-key-hash': key.hash } : undefined,
+      });
+      const data = (await res.json()) as ClaimResponse & { message?: string; error?: string };
       if (!res.ok) throw new Error(data.message || data.error || 'Failed to retrieve');
-      setResult({ kind: 'text', text: data.content });
+      if (data.encrypted && !key) throw new Error('This transfer is encrypted and needs the link from the sender.');
+
+      if (data.kind === 'text') {
+        const text = key && data.encrypted ? await decryptText(key.key, data.content) : data.content;
+        setResult({ kind: 'text', text, encrypted: data.encrypted });
+        setStatus('success');
+        return;
+      }
+
+      // Download each item straight from storage, then confirm so it's deleted.
+      setProgress({ done: 0, total: data.items.length });
+      const files: ReceivedFile[] = [];
+      for (const [i, item] of data.items.entries()) {
+        const download = await fetch(item.url, { cache: 'no-store' });
+        if (!download.ok) throw new Error('Download failed. Check your connection.');
+        let blob = await download.blob();
+        const type = data.kind === 'image' ? item.mime_type : 'application/octet-stream';
+        blob = key && data.encrypted ? await decryptBlob(key.key, blob, type) : new Blob([blob], { type });
+        files.push({ blob, url: URL.createObjectURL(blob), name: nameFor(item.file_name, type, code, i) });
+        setProgress({ done: i + 1, total: data.items.length });
+      }
+      fetch('/api/receipts', { method: 'POST', headers: { 'x-receipt': data.receipt } }).catch(() => {});
+
+      setResult({ kind: data.kind, files, encrypted: data.encrypted });
       setStatus('success');
     } catch (err) {
       // The person kept typing (a 5-character code starts with 3 characters):
@@ -86,6 +110,8 @@ export function ReceiveSection({ active = true }: { active?: boolean }) {
       if (typedRef.current !== code) return;
       setErrorMsg(err instanceof Error ? err.message : 'Failed to retrieve');
       setStatus('error');
+    } finally {
+      setProgress(null);
     }
   };
 
@@ -126,33 +152,47 @@ export function ReceiveSection({ active = true }: { active?: boolean }) {
     }
   };
 
-  const share = async (blob: Blob, fileName: string) => {
-    const file = new File([blob], fileName, { type: blob.type });
+  const share = async (files: ReceivedFile[]) => {
     try {
-      await navigator.share({ files: [file] });
+      await navigator.share({ files: files.map((f) => new File([f.blob], f.name, { type: f.blob.type })) });
     } catch (err) {
       if ((err as DOMException)?.name !== 'AbortError') flash('Sharing failed: use Download instead');
     }
   };
 
-  const canShareFiles = (blob: Blob, fileName: string) =>
+  const canShare = (files: ReceivedFile[]) =>
     typeof navigator !== 'undefined' &&
     typeof navigator.canShare === 'function' &&
-    navigator.canShare({ files: [new File([blob], fileName, { type: blob.type })] });
+    navigator.canShare({ files: files.map((f) => new File([f.blob], f.name, { type: f.blob.type })) });
+
+  const downloadAll = async (files: ReceivedFile[]) => {
+    for (const f of files) {
+      const a = document.createElement('a');
+      a.href = f.url;
+      a.download = f.name;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      // Browsers drop downloads that start too close together.
+      await new Promise((r) => setTimeout(r, 300));
+    }
+  };
 
   const reset = () => {
     setStatus('idle');
     setCode('');
+    typedRef.current = '';
     setResult(null);
     setErrorMsg('');
     setNotice('');
   };
 
   if (status === 'success' && result) {
+    const files = result.kind === 'text' ? [] : result.files;
     return (
       <div className="stack enter" key="result">
         <div className="row-between">
-          <span className="eyebrow">Received</span>
+          <span className="eyebrow">{result.encrypted ? 'Received · encrypted' : 'Received'}</span>
           <button onClick={reset} className="link">
             Enter another code
           </button>
@@ -169,19 +209,19 @@ export function ReceiveSection({ active = true }: { active?: boolean }) {
           </>
         )}
 
-        {result.kind === 'image' && (
+        {result.kind === 'image' && files.length === 1 && (
           <>
             {/* eslint-disable-next-line @next/next/no-img-element -- local blob URL */}
-            <img src={result.url} alt="Received image" className="result-image enter" />
+            <img src={files[0].url} alt="Received image" className="result-image enter" />
             <div className="btn-row">
-              <a className="btn btn-primary" href={result.url} download={result.fileName}>
+              <a className="btn btn-primary" href={files[0].url} download={files[0].name}>
                 Download
               </a>
-              <button className="btn btn-ghost" onClick={() => copyImage(result.blob)}>
+              <button className="btn btn-ghost" onClick={() => copyImage(files[0].blob)}>
                 Copy
               </button>
-              {canShareFiles(result.blob, result.fileName) && (
-                <button className="btn btn-ghost" onClick={() => share(result.blob, result.fileName)}>
+              {canShare(files) && (
+                <button className="btn btn-ghost" onClick={() => share(files)}>
                   Share
                 </button>
               )}
@@ -189,22 +229,48 @@ export function ReceiveSection({ active = true }: { active?: boolean }) {
           </>
         )}
 
-        {result.kind === 'file' && (
-          <>
-            <div className="dropzone" style={{ minHeight: 120 }}>
-              <FileTile name={result.fileName} size={result.blob.size} />
-            </div>
-            <div className="btn-row">
-              <a className="btn btn-primary" href={result.url} download={result.fileName}>
-                Download
+        {result.kind === 'image' && files.length > 1 && (
+          <div className="thumbs thumbs--result">
+            {files.map((f, i) => (
+              <a
+                key={f.url}
+                className="thumb enter"
+                href={f.url}
+                download={f.name}
+                style={{ '--i': i } as CSSProperties}
+                aria-label={`Download ${f.name}`}
+              >
+                {/* eslint-disable-next-line @next/next/no-img-element -- local blob URL */}
+                <img src={f.url} alt={f.name} />
               </a>
-              {canShareFiles(result.blob, result.fileName) && (
-                <button className="btn btn-ghost" onClick={() => share(result.blob, result.fileName)}>
-                  Share
-                </button>
-              )}
-            </div>
-          </>
+            ))}
+          </div>
+        )}
+
+        {result.kind === 'file' && (
+          <div className="file-list file-list--result">
+            {files.map((f) => (
+              <div className="file-row" key={f.url}>
+                <FileTile name={f.name} size={f.blob.size} />
+                <a className="link" href={f.url} download={f.name}>
+                  Download
+                </a>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {(files.length > 1 || result.kind === 'file') && (
+          <div className="btn-row">
+            <button className="btn btn-primary" onClick={() => downloadAll(files)}>
+              {files.length > 1 ? `Download all ${files.length}` : 'Download'}
+            </button>
+            {canShare(files) && (
+              <button className="btn btn-ghost" onClick={() => share(files)}>
+                Share
+              </button>
+            )}
+          </div>
         )}
 
         {notice && result.kind !== 'text' && (
@@ -235,7 +301,11 @@ export function ReceiveSection({ active = true }: { active?: boolean }) {
           maxLength={5}
           className="code-input"
         />
-        <p className="hint">From your other device · 3 or 5 characters</p>
+        <p className="hint">
+          {progress
+            ? `Downloading ${Math.min(progress.done + 1, progress.total)} of ${progress.total}…`
+            : 'From your other device · or scan its QR code'}
+        </p>
       </div>
 
       {errorMsg && (
@@ -249,4 +319,10 @@ export function ReceiveSection({ active = true }: { active?: boolean }) {
       </button>
     </form>
   );
+}
+
+function nameFor(fileName: string | null, type: string, code: string, index: number): string {
+  if (fileName) return fileName;
+  const ext = isAllowedImageType(type) ? IMAGE_EXTENSIONS[type] : 'bin';
+  return `copify-${code}-${index + 1}.${ext}`;
 }

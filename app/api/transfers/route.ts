@@ -2,143 +2,160 @@ import { after, NextResponse } from 'next/server';
 import { createAdminClient } from '@/lib/supabase/admin';
 import {
   EXPIRY_MINUTES,
+  FILE_STORAGE_TYPE,
   IMAGE_EXTENSIONS,
   MAX_CONTENT_LENGTH,
-  MAX_IMAGE_BYTES,
-  MAX_FILE_BYTES,
+  MAX_ENCRYPTED_CONTENT_LENGTH,
+  MAX_ITEMS,
+  MAX_TOTAL_BYTES,
   MAX_UPLOAD_LABEL,
   STORAGE_BUCKET,
   cleanFileName,
   fileExtension,
   isAllowedFileName,
   isAllowedImageType,
-  FILE_STORAGE_TYPE,
+  isExpiryOption,
 } from '@/lib/limits';
+import type { StoredItem } from '@/lib/transfer-types';
 import { clientIp, rateLimit } from '@/lib/server/rate-limit';
 import { generateSenderToken, hashSenderToken } from '@/lib/server/sender-token';
 import { errorResponse, tooManyRequests } from '@/lib/server/responses';
-import { cleanupExpiredTransfers } from '@/lib/server/cleanup';
+import { maybeCleanup } from '@/lib/server/cleanup';
+import { reportError } from '@/lib/server/alert';
 import { candidateCodes, clashesWithPrefix, releaseStaleCode } from '@/lib/server/pick-code';
 
 const CREATE_LIMIT = 30; // per IP per window
 const CREATE_WINDOW_MS = 10 * 60 * 1000;
+const KEY_HASH = /^[0-9a-f]{64}$/;
 
-type TransferInsert =
-  | { kind: 'text'; content: string; ready: true }
-  | { kind: 'image'; storage_path: string; mime_type: string; size_bytes: number; ready: false }
-  | { kind: 'file'; storage_path: string; mime_type: string; size_bytes: number; file_name: string; ready: false };
+type Insert = {
+  kind: 'text' | 'image' | 'file';
+  content: string | null;
+  items: StoredItem[] | null;
+  size_bytes: number | null;
+  ready: boolean;
+  encrypted: boolean;
+  key_hash: string | null;
+};
 
-export async function POST(request: Request) {
-  const limited = rateLimit(`create:${clientIp(request)}`, CREATE_LIMIT, CREATE_WINDOW_MS);
-  if (!limited.ok) return tooManyRequests(limited.retryAfterSeconds);
-
-  let body: Record<string, unknown>;
-  try {
-    body = await request.json();
-  } catch {
-    return errorResponse(400, 'INVALID_REQUEST', 'Invalid JSON body');
+class BadRequest extends Error {
+  constructor(public code: string, message: string) {
+    super(message);
   }
+}
+
+function parseItems(kind: 'image' | 'file', raw: unknown): StoredItem[] {
+  if (!Array.isArray(raw) || raw.length === 0) throw new BadRequest('INVALID_ITEMS', 'Add at least one item');
+  if (raw.length > MAX_ITEMS) throw new BadRequest('TOO_MANY_ITEMS', `Send at most ${MAX_ITEMS} items at a time`);
+
+  const folder = crypto.randomUUID();
+  let total = 0;
+  const items = raw.map((entry, i): StoredItem => {
+    const item = (entry ?? {}) as Record<string, unknown>;
+    const size = item.size_bytes;
+    if (typeof size !== 'number' || !Number.isInteger(size) || size <= 0) {
+      throw new BadRequest('INVALID_ITEMS', 'An item is missing its size');
+    }
+    total += size;
+
+    if (kind === 'image') {
+      const mime = item.mime_type;
+      if (typeof mime !== 'string' || !isAllowedImageType(mime)) {
+        throw new BadRequest('INVALID_IMAGE', 'Only PNG, JPEG, WebP, GIF and HEIC images are supported');
+      }
+      const name = typeof item.file_name === 'string' ? cleanFileName(item.file_name) : '';
+      return { path: `${folder}/${i}.${IMAGE_EXTENSIONS[mime]}`, mime_type: mime, file_name: name || null, size_bytes: size };
+    }
+
+    const name = typeof item.file_name === 'string' ? cleanFileName(item.file_name) : '';
+    if (!name || !isAllowedFileName(name)) throw new BadRequest('INVALID_FILE', `${name || 'A file'}: this file type is not supported`);
+    return { path: `${folder}/${i}.${fileExtension(name)}`, mime_type: FILE_STORAGE_TYPE, file_name: name, size_bytes: size };
+  });
+
+  if (total > MAX_TOTAL_BYTES) throw new BadRequest('TOO_LARGE', `Together these are larger than ${MAX_UPLOAD_LABEL}`);
+  return items;
+}
+
+function parseBody(body: Record<string, unknown>): { insert: Insert; expiresMinutes: number } {
+  const expiresMinutes = body.expires_minutes ?? EXPIRY_MINUTES;
+  if (!isExpiryOption(expiresMinutes)) throw new BadRequest('INVALID_EXPIRY', 'Choose 1, 10 or 60 minutes');
+
+  const encrypted = body.encrypted === true;
+  const keyHash = typeof body.key_hash === 'string' ? body.key_hash : null;
+  if (encrypted && (!keyHash || !KEY_HASH.test(keyHash))) throw new BadRequest('INVALID_KEY', 'Encrypted transfers need a key hash');
+  const base = { encrypted, key_hash: encrypted ? keyHash : null };
 
   const kind = body.kind ?? 'text';
-  let insert: TransferInsert;
-
   if (kind === 'text') {
     const { content } = body;
     if (typeof content !== 'string' || content.trim().length === 0) {
-      return errorResponse(400, 'INVALID_CONTENT', 'Content must be a non-empty string');
+      throw new BadRequest('INVALID_CONTENT', 'Content must be a non-empty string');
     }
-    if (content.length > MAX_CONTENT_LENGTH) {
-      return errorResponse(400, 'INVALID_CONTENT', `Text is longer than ${MAX_CONTENT_LENGTH.toLocaleString()} characters`);
+    if (content.length > (encrypted ? MAX_ENCRYPTED_CONTENT_LENGTH : MAX_CONTENT_LENGTH)) {
+      throw new BadRequest('INVALID_CONTENT', `Text is longer than ${MAX_CONTENT_LENGTH.toLocaleString()} characters`);
     }
-    insert = { kind: 'text', content, ready: true };
-  } else if (kind === 'image') {
-    const { mime_type, size_bytes } = body;
-    if (typeof mime_type !== 'string' || !isAllowedImageType(mime_type)) {
-      return errorResponse(400, 'INVALID_IMAGE', 'Only PNG, JPEG, WebP, GIF and HEIC images are supported');
-    }
-    if (typeof size_bytes !== 'number' || !Number.isInteger(size_bytes) || size_bytes <= 0) {
-      return errorResponse(400, 'INVALID_IMAGE', 'Image size is missing');
-    }
-    if (size_bytes > MAX_IMAGE_BYTES) {
-      return errorResponse(400, 'IMAGE_TOO_LARGE', `Image is larger than ${MAX_UPLOAD_LABEL}`);
-    }
-    insert = {
-      kind: 'image',
-      storage_path: `${crypto.randomUUID()}.${IMAGE_EXTENSIONS[mime_type]}`,
-      mime_type,
-      size_bytes,
-      ready: false,
-    };
-  } else if (kind === 'file') {
-    const { size_bytes } = body;
-    const file_name = typeof body.file_name === 'string' ? cleanFileName(body.file_name) : '';
-    if (!file_name || !isAllowedFileName(file_name)) {
-      return errorResponse(400, 'INVALID_FILE', 'This file type is not supported');
-    }
-    if (typeof size_bytes !== 'number' || !Number.isInteger(size_bytes) || size_bytes <= 0) {
-      return errorResponse(400, 'INVALID_FILE', 'File size is missing');
-    }
-    if (size_bytes > MAX_FILE_BYTES) {
-      return errorResponse(400, 'FILE_TOO_LARGE', `File is larger than ${MAX_UPLOAD_LABEL}`);
-    }
-    insert = {
-      kind: 'file',
-      storage_path: `${crypto.randomUUID()}.${fileExtension(file_name)}`,
-      mime_type: FILE_STORAGE_TYPE,
-      size_bytes,
-      file_name,
-      ready: false,
-    };
-  } else {
-    return errorResponse(400, 'INVALID_REQUEST', 'kind must be "text", "image" or "file"');
+    return { expiresMinutes, insert: { kind, content, items: null, size_bytes: null, ready: true, ...base } };
   }
+  if (kind === 'image' || kind === 'file') {
+    const items = parseItems(kind, body.items);
+    const size = items.reduce((sum, i) => sum + i.size_bytes, 0);
+    return { expiresMinutes, insert: { kind, content: null, items, size_bytes: size, ready: false, ...base } };
+  }
+  throw new BadRequest('INVALID_REQUEST', 'kind must be "text", "image" or "file"');
+}
+
+export async function POST(request: Request) {
+  const limited = await rateLimit(`create:${clientIp(request)}`, CREATE_LIMIT, CREATE_WINDOW_MS);
+  if (!limited.ok) return tooManyRequests(limited.retryAfterSeconds);
+
+  let parsed: ReturnType<typeof parseBody>;
+  try {
+    parsed = parseBody(await request.json());
+  } catch (error) {
+    if (error instanceof BadRequest) return errorResponse(400, error.code, error.message);
+    return errorResponse(400, 'INVALID_REQUEST', 'Invalid JSON body');
+  }
+  const { insert, expiresMinutes } = parsed;
 
   try {
     const supabase = createAdminClient();
-    after(() => cleanupExpiredTransfers(supabase).catch((e) => console.error('Cleanup failed:', e)));
+    after(() => maybeCleanup(supabase));
 
     const senderToken = generateSenderToken();
-    const expires_at = new Date(Date.now() + EXPIRY_MINUTES * 60 * 1000).toISOString();
+    const expires_at = new Date(Date.now() + expiresMinutes * 60 * 1000).toISOString();
 
     for (const code of await candidateCodes(supabase)) {
       if (await clashesWithPrefix(supabase, code)) continue;
       if (code.length < 5) await releaseStaleCode(supabase, code);
-      const { error } = await supabase.from('transfers').insert({
-        ...insert,
-        code,
-        expires_at,
-        sender_token_hash: hashSenderToken(senderToken),
-      });
+      const { data: row, error } = await supabase
+        .from('transfers')
+        .insert({ ...insert, code, expires_at, sender_token_hash: hashSenderToken(senderToken) })
+        .select('id')
+        .single();
 
       if (error?.code === '23505') continue; // code already taken, try another
       if (error) throw error;
 
-      if (insert.kind === 'text') {
-        return NextResponse.json({ code, expires_at, sender_token: senderToken }, { status: 201 });
-      }
+      const created = { code, expires_at, sender_token: senderToken };
+      if (!insert.items) return NextResponse.json(created, { status: 201 });
 
-      const { data: upload, error: uploadError } = await supabase.storage
-        .from(STORAGE_BUCKET)
-        .createSignedUploadUrl(insert.storage_path);
-      if (uploadError || !upload) {
-        await supabase.from('transfers').delete().eq('code', code);
-        throw uploadError ?? new Error('No signed upload URL returned');
+      const uploads: { path: string; token: string }[] = [];
+      for (const item of insert.items) {
+        const { data: upload, error: uploadError } = await supabase.storage
+          .from(STORAGE_BUCKET)
+          .createSignedUploadUrl(item.path);
+        if (uploadError || !upload) {
+          await supabase.from('transfers').delete().eq('id', row.id);
+          throw uploadError ?? new Error('No signed upload URL returned');
+        }
+        uploads.push({ path: upload.path, token: upload.token });
       }
-
-      return NextResponse.json(
-        {
-          code,
-          expires_at,
-          sender_token: senderToken,
-          upload: { path: upload.path, token: upload.token },
-        },
-        { status: 201 }
-      );
+      return NextResponse.json({ ...created, uploads }, { status: 201 });
     }
 
     return errorResponse(500, 'GENERATION_FAILED', 'Failed to generate a unique transfer code');
   } catch (error) {
-    console.error('Error creating transfer:', error);
+    reportError('create transfer', error);
     return errorResponse(500, 'INTERNAL_SERVER_ERROR', 'An unexpected error occurred');
   }
 }

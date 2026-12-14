@@ -32,7 +32,7 @@ export default function Home() {
       </main>
 
       <footer className="foot rise" style={delay(240)}>
-        Codes work once and expire after 10 minutes.
+        Codes work once, then disappear.
       </footer>
     </div>
   );

@@ -2,18 +2,29 @@
 import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import { createClient } from '@/lib/supabase/client';
 import {
+  E2E_OVERHEAD_BYTES,
   EXPIRY_MINUTES,
   FILE_ACCEPT,
   FILE_STORAGE_TYPE,
-  MAX_FILE_BYTES,
+  IMAGE_EXTENSIONS,
+  MAX_CONTENT_LENGTH,
+  MAX_ITEMS,
+  MAX_TOTAL_BYTES,
   MAX_UPLOAD_LABEL,
   STORAGE_BUCKET,
+  fileExtension,
   formatBytes,
   isAllowedFileName,
+  isAllowedImageType,
+  type ExpiryMinutes,
 } from '@/lib/limits';
 import { imageFromDataTransfer, prepareImage } from '@/lib/image-prep';
+import { createKey, e2eAvailable, encryptBlob, encryptText, type E2EKey } from '@/lib/e2e';
+import type { CreateRequest, CreateResponse } from '@/lib/transfer-types';
 import { useSecondsLeft, useTransferStatus } from '@/hooks/useTransferStatus';
 import { Segmented } from './Segmented';
+import { Switch } from './Switch';
+import { QrCode } from './QrCode';
 
 type TransferMode = 'text' | 'image' | 'file';
 
@@ -23,6 +34,15 @@ const MODES = [
   { value: 'file', label: 'File' },
 ] as const;
 
+const EXPIRY = [
+  { value: '1', label: '1 min' },
+  { value: '10', label: '10 min' },
+  { value: '60', label: '1 hour' },
+] as const;
+
+/** Content shared into Copify from another app (see the share target). */
+export type SharedPayload = { id: number; text?: string; files?: File[] };
+
 type Phase = 'idle' | 'creating' | 'shown' | 'error';
 
 type Transfer = {
@@ -30,26 +50,28 @@ type Transfer = {
   expires_at: string;
   sender_token: string;
   kind: TransferMode;
+  count: number;
+  totalSeconds: number;
+  secret: string | null; // encryption key for the link, if encrypted
 };
 
-type CreateResponse = Omit<Transfer, 'kind'> & {
-  upload?: { path: string; token: string };
-  message?: string;
-  error?: string;
-};
+type Prepared = { blob: Blob; type: string; name: string };
 
-type Prepared = { blob: Blob; type: string };
-
-export function SendSection() {
+export function SendSection({ shared }: { shared?: SharedPayload | null }) {
   const [mode, setMode] = useState<TransferMode>('text');
   const [content, setContent] = useState('');
-  const [image, setImage] = useState<File | null>(null);
-  const [doc, setDoc] = useState<File | null>(null);
-  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const [images, setImages] = useState<File[]>([]);
+  const [docs, setDocs] = useState<File[]>([]);
+  const [previews, setPreviews] = useState<string[]>([]);
+  const [expiry, setExpiry] = useState<ExpiryMinutes>(EXPIRY_MINUTES);
+  const [encrypt, setEncrypt] = useState(false);
+  const [canEncrypt, setCanEncrypt] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
   const [phase, setPhase] = useState<Phase>('idle');
   const [transfer, setTransfer] = useState<Transfer | null>(null);
+  const [uploaded, setUploaded] = useState(0);
   const [errorMsg, setErrorMsg] = useState('');
+  const [copied, setCopied] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
   const imageInputRef = useRef<HTMLInputElement>(null);
   const docInputRef = useRef<HTMLInputElement>(null);
@@ -57,58 +79,76 @@ export function SendSection() {
   const status = useTransferStatus(transfer?.code ?? null, transfer?.sender_token ?? null);
   const secondsLeft = useSecondsLeft(transfer?.expires_at ?? null);
 
-  // Preview URL for the chosen image.
-  useEffect(() => {
-    if (!image) {
-      setPreviewUrl(null);
-      return;
-    }
-    const url = URL.createObjectURL(image);
-    setPreviewUrl(url);
-    return () => URL.revokeObjectURL(url);
-  }, [image]);
+  // Web Crypto needs a secure page (https or localhost).
+  useEffect(() => setCanEncrypt(e2eAvailable()), []);
 
-  // Pasting an image anywhere on the page selects it, while this panel is visible.
+  // Preview URLs for the chosen images.
+  useEffect(() => {
+    const urls = images.map((f) => URL.createObjectURL(f));
+    setPreviews(urls);
+    return () => urls.forEach((u) => URL.revokeObjectURL(u));
+  }, [images]);
+
+  // Pasting images anywhere on the page adds them, while this panel is visible.
   useEffect(() => {
     if (phase !== 'idle' && phase !== 'error') return;
     const onPaste = (e: ClipboardEvent) => {
       if (!rootRef.current || rootRef.current.offsetParent === null) return;
-      const file = imageFromDataTransfer(e.clipboardData);
-      if (!file) return;
+      const files = imagesFrom(e.clipboardData);
+      if (files.length === 0) return;
       e.preventDefault();
-      chooseImage(file);
+      addImages(files);
     };
     document.addEventListener('paste', onPaste);
     return () => document.removeEventListener('paste', onPaste);
-  }, [phase]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [phase, images]);
+
+  // Content shared in from another app.
+  useEffect(() => {
+    if (!shared) return;
+    if (shared.files?.length) {
+      const allImages = shared.files.every((f) => f.type.startsWith('image/'));
+      if (allImages) addImages(shared.files, true);
+      else addDocs(shared.files, true);
+    } else if (shared.text) {
+      setMode('text');
+      setContent(shared.text.slice(0, MAX_CONTENT_LENGTH));
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [shared?.id]);
 
   const clearError = () => {
     setErrorMsg('');
     if (phase === 'error') setPhase('idle');
   };
 
-  const chooseImage = (file: File) => {
-    setImage(file);
+  const addImages = (files: File[], replace = false) => {
+    const next = [...(replace ? [] : images), ...files];
+    setImages(next.slice(0, MAX_ITEMS));
     setMode('image');
     clearError();
+    if (next.length > MAX_ITEMS) setErrorMsg(`Up to ${MAX_ITEMS} images at a time: the rest were left out.`);
   };
 
-  const chooseDoc = (file: File) => {
-    // An image dropped on the File tab is better sent as an image.
-    if (file.type.startsWith('image/') && !isAllowedFileName(file.name)) return chooseImage(file);
-    setDoc(file);
+  const addDocs = (files: File[], replace = false) => {
+    const next = [...(replace ? [] : docs), ...files];
+    setDocs(next.slice(0, MAX_ITEMS));
     setMode('file');
     clearError();
-    if (!isAllowedFileName(file.name)) {
-      setErrorMsg('This file type is not supported. Try PDF, STL, OBJ, 3MF, STEP, Office documents, text or ZIP.');
-    } else if (file.size > MAX_FILE_BYTES) {
-      setErrorMsg(`This file is larger than ${MAX_UPLOAD_LABEL}.`);
-    }
+    if (next.length > MAX_ITEMS) setErrorMsg(`Up to ${MAX_ITEMS} files at a time: the rest were left out.`);
   };
 
-  const docProblem = doc !== null && (!isAllowedFileName(doc.name) || doc.size > MAX_FILE_BYTES);
+  const docTotal = docs.reduce((sum, f) => sum + f.size, 0);
+  const badDoc = docs.find((d) => !isAllowedFileName(d.name));
+  const docProblem = badDoc
+    ? `${badDoc.name}: this file type is not supported. Try PDF, STL, 3MF, STEP, Office documents, text or ZIP.`
+    : docTotal > MAX_TOTAL_BYTES
+      ? `Together these files are larger than ${MAX_UPLOAD_LABEL}.`
+      : '';
+
   const canSend =
-    mode === 'text' ? content.trim().length > 0 : mode === 'image' ? image !== null : doc !== null && !docProblem;
+    mode === 'text' ? content.trim().length > 0 : mode === 'image' ? images.length > 0 : docs.length > 0 && !docProblem;
 
   const fail = (message: string) => {
     setErrorMsg(message);
@@ -120,19 +160,37 @@ export function SendSection() {
     if (!canSend) return;
     setPhase('creating');
     setErrorMsg('');
+    setUploaded(0);
 
     try {
-      let body: Record<string, unknown>;
-      let prepared: Prepared | null = null;
+      const key: E2EKey | null = encrypt && canEncrypt ? await createKey() : null;
+      const base = { expires_minutes: expiry, ...(key ? { encrypted: true, key_hash: key.hash } : {}) };
+      let body: CreateRequest;
+      let blobs: Blob[] = [];
+      let prepared: Prepared[] = [];
 
       if (mode === 'text') {
-        body = { kind: 'text', content };
-      } else if (mode === 'image') {
-        prepared = await prepareImage(image!);
-        body = { kind: 'image', mime_type: prepared.type, size_bytes: prepared.blob.size };
+        body = { kind: 'text', content: key ? await encryptText(key.key, content) : content, ...base };
       } else {
-        prepared = { blob: doc!, type: FILE_STORAGE_TYPE };
-        body = { kind: 'file', file_name: doc!.name, size_bytes: doc!.size };
+        prepared =
+          mode === 'image'
+            ? await Promise.all(
+                images.map(async (f) => {
+                  const p = await prepareImage(f);
+                  return { ...p, name: renameFor(f.name, p.type) };
+                })
+              )
+            : docs.map((f) => ({ blob: f, type: FILE_STORAGE_TYPE, name: f.name }));
+        blobs = key ? await Promise.all(prepared.map((p) => encryptBlob(key.key, p.blob))) : prepared.map((p) => p.blob);
+        const total = blobs.reduce((sum, b) => sum + b.size, 0);
+        if (total > MAX_TOTAL_BYTES - (key ? E2E_OVERHEAD_BYTES : 0)) {
+          throw new Error(`Together these are larger than ${MAX_UPLOAD_LABEL}.`);
+        }
+        body = {
+          kind: mode,
+          items: prepared.map((p, i) => ({ mime_type: p.type, size_bytes: blobs[i].size, file_name: p.name })),
+          ...base,
+        };
       }
 
       const res = await fetch('/api/transfers', {
@@ -140,7 +198,7 @@ export function SendSection() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
       });
-      const data: CreateResponse = await res.json();
+      const data: CreateResponse & { message?: string; error?: string } = await res.json();
       if (!res.ok) throw new Error(data.message || data.error || 'Failed to generate code');
 
       const created: Transfer = {
@@ -148,14 +206,17 @@ export function SendSection() {
         expires_at: data.expires_at,
         sender_token: data.sender_token,
         kind: mode,
+        count: mode === 'text' ? 1 : blobs.length,
+        totalSeconds: Math.max(1, Math.round((new Date(data.expires_at).getTime() - Date.now()) / 1000)),
+        secret: key?.secret ?? null,
       };
       setTransfer(created);
       setPhase('shown');
 
-      // Show the code straight away; the upload runs while the other device
-      // gets ready to type it.
-      if (prepared && data.upload) {
-        upload(created, data.upload, prepared).catch((err: Error) => {
+      // Show the code straight away; uploads run while the other device gets ready.
+      if (data.uploads) {
+        const types = prepared.map((p) => (key ? 'application/octet-stream' : p.type));
+        uploadAll(created, data.uploads, blobs, types).catch((err: Error) => {
           // Withdraw the code so the receiver doesn't wait on an upload that will never finish.
           fetch(`/api/transfers/${created.code}`, {
             method: 'DELETE',
@@ -169,11 +230,25 @@ export function SendSection() {
     }
   };
 
-  const upload = async (created: Transfer, target: { path: string; token: string }, prepared: Prepared) => {
-    const { error } = await createClient()
-      .storage.from(STORAGE_BUCKET)
-      .uploadToSignedUrl(target.path, target.token, prepared.blob, { contentType: prepared.type });
-    if (error) throw new Error('Upload failed. Check your connection and try again.');
+  const uploadAll = async (
+    created: Transfer,
+    targets: { path: string; token: string }[],
+    blobs: Blob[],
+    types: string[]
+  ) => {
+    const storage = createClient().storage.from(STORAGE_BUCKET);
+    let next = 0;
+    const worker = async () => {
+      while (next < targets.length) {
+        const i = next++;
+        const { error } = await storage.uploadToSignedUrl(targets[i].path, targets[i].token, blobs[i], {
+          contentType: types[i],
+        });
+        if (error) throw new Error('Upload failed. Check your connection and try again.');
+        setUploaded((n) => n + 1);
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(3, targets.length) }, worker));
 
     const res = await fetch(`/api/transfers/${created.code}/ready`, {
       method: 'POST',
@@ -188,8 +263,8 @@ export function SendSection() {
   const reset = () => {
     setPhase('idle');
     setContent('');
-    setImage(null);
-    setDoc(null);
+    setImages([]);
+    setDocs([]);
     setTransfer(null);
     setErrorMsg('');
   };
@@ -204,7 +279,7 @@ export function SendSection() {
     reset();
   };
 
-  const dropHandlers = (onFile: (file: File) => void, pick: (data: DataTransfer) => File | null) => ({
+  const dropHandlers = (onFiles: (files: File[]) => void, pick: (data: DataTransfer) => File[]) => ({
     onDragOver: (e: React.DragEvent) => {
       e.preventDefault();
       setIsDragging(true);
@@ -213,12 +288,29 @@ export function SendSection() {
     onDrop: (e: React.DragEvent) => {
       e.preventDefault();
       setIsDragging(false);
-      const file = pick(e.dataTransfer);
-      if (file) onFile(file);
+      const files = pick(e.dataTransfer);
+      if (files.length) onFiles(files);
     },
   });
 
+  const link = transfer
+    ? `${typeof window === 'undefined' ? '' : window.location.origin}/?c=${transfer.code}${
+        transfer.secret ? `#k=${transfer.secret}` : ''
+      }`
+    : '';
+
+  const copyLink = async () => {
+    try {
+      await navigator.clipboard.writeText(link);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1800);
+    } catch {
+      setCopied(false);
+    }
+  };
+
   const sentKind = transfer?.kind ?? mode;
+  const noun = nounFor(sentKind, transfer?.count ?? 1);
   const expired = status === 'expired' || secondsLeft === 0;
   const uploading = status === 'uploading' || (sentKind !== 'text' && status === null);
   const view: 'compose' | 'code' | 'consumed' | 'expired' =
@@ -251,6 +343,7 @@ export function SendSection() {
               }}
               placeholder="Paste or type something…"
               aria-label="Text to send"
+              maxLength={MAX_CONTENT_LENGTH}
               disabled={phase === 'creating'}
             />
           )}
@@ -259,25 +352,41 @@ export function SendSection() {
             <div
               key="image"
               className={`dropzone enter${isDragging ? ' dropzone--active' : ''}`}
-              {...dropHandlers(chooseImage, imageFromDataTransfer)}
+              {...dropHandlers(addImages, imagesFrom)}
             >
-              {previewUrl ? (
+              {images.length > 0 ? (
                 <>
-                  {/* eslint-disable-next-line @next/next/no-img-element -- local blob preview */}
-                  <img src={previewUrl} alt="Selected image" className="preview" key={previewUrl} />
+                  <div className={`thumbs${images.length === 1 ? ' thumbs--one' : ''}`}>
+                    {previews.map((url, i) => (
+                      <div className="thumb enter" key={url} style={{ '--i': i } as CSSProperties}>
+                        {/* eslint-disable-next-line @next/next/no-img-element -- local blob preview */}
+                        <img src={url} alt={images[i]?.name ?? 'Selected image'} />
+                        <button
+                          type="button"
+                          className="thumb-remove"
+                          aria-label={`Remove ${images[i]?.name ?? 'image'}`}
+                          onClick={() => setImages(images.filter((_, j) => j !== i))}
+                        >
+                          ×
+                        </button>
+                      </div>
+                    ))}
+                  </div>
                   <div className="dropzone-actions">
-                    <button type="button" className="link" onClick={() => imageInputRef.current?.click()}>
-                      Choose another
-                    </button>
-                    <button type="button" className="link" onClick={() => setImage(null)}>
-                      Remove
+                    {images.length < MAX_ITEMS && (
+                      <button type="button" className="link" onClick={() => imageInputRef.current?.click()}>
+                        Add more
+                      </button>
+                    )}
+                    <button type="button" className="link" onClick={() => setImages([])}>
+                      Clear
                     </button>
                   </div>
                 </>
               ) : (
                 <EmptyDrop
-                  title="Choose an image"
-                  sub={`or drop or paste it here · up to ${MAX_UPLOAD_LABEL}`}
+                  title="Choose images"
+                  sub={`or drop or paste them here · up to ${MAX_ITEMS}, ${MAX_UPLOAD_LABEL} total`}
                   onClick={() => imageInputRef.current?.click()}
                 />
               )}
@@ -285,10 +394,11 @@ export function SendSection() {
                 ref={imageInputRef}
                 type="file"
                 accept="image/*"
+                multiple
                 hidden
                 onChange={(e) => {
-                  const file = e.target.files?.[0];
-                  if (file) chooseImage(file);
+                  const files = Array.from(e.target.files ?? []);
+                  if (files.length) addImages(files);
                   e.target.value = '';
                 }}
               />
@@ -299,31 +409,40 @@ export function SendSection() {
             <div
               key="file"
               className={`dropzone enter${isDragging ? ' dropzone--active' : ''}`}
-              {...dropHandlers(chooseDoc, (data) => data.files[0] ?? null)}
+              {...dropHandlers(addDocs, (data) => Array.from(data.files))}
             >
-              {doc ? (
+              {docs.length > 0 ? (
                 <>
-                  <FileTile name={doc.name} size={doc.size} />
+                  <div className="file-list">
+                    {docs.map((doc, i) => (
+                      <div className="file-row" key={`${doc.name}-${i}`}>
+                        <FileTile name={doc.name} size={doc.size} />
+                        <button
+                          type="button"
+                          className="thumb-remove thumb-remove--inline"
+                          aria-label={`Remove ${doc.name}`}
+                          onClick={() => setDocs(docs.filter((_, j) => j !== i))}
+                        >
+                          ×
+                        </button>
+                      </div>
+                    ))}
+                  </div>
                   <div className="dropzone-actions">
-                    <button type="button" className="link" onClick={() => docInputRef.current?.click()}>
-                      Choose another
-                    </button>
-                    <button
-                      type="button"
-                      className="link"
-                      onClick={() => {
-                        setDoc(null);
-                        clearError();
-                      }}
-                    >
-                      Remove
+                    {docs.length < MAX_ITEMS && (
+                      <button type="button" className="link" onClick={() => docInputRef.current?.click()}>
+                        Add more
+                      </button>
+                    )}
+                    <button type="button" className="link" onClick={() => setDocs([])}>
+                      Clear
                     </button>
                   </div>
                 </>
               ) : (
                 <EmptyDrop
-                  title="Choose a file"
-                  sub={`PDF, STL, 3MF, STEP, Office, ZIP… · up to ${MAX_UPLOAD_LABEL}`}
+                  title="Choose files"
+                  sub={`PDF, STL, 3MF, STEP, Office, ZIP… · up to ${MAX_ITEMS}, ${MAX_UPLOAD_LABEL} total`}
                   onClick={() => docInputRef.current?.click()}
                 />
               )}
@@ -331,19 +450,47 @@ export function SendSection() {
                 ref={docInputRef}
                 type="file"
                 accept={FILE_ACCEPT}
+                multiple
                 hidden
                 onChange={(e) => {
-                  const file = e.target.files?.[0];
-                  if (file) chooseDoc(file);
+                  const files = Array.from(e.target.files ?? []);
+                  if (files.length) addDocs(files);
                   e.target.value = '';
                 }}
               />
             </div>
           )}
 
-          {errorMsg && (
+          <div className="options">
+            <div className="option">
+              <span className="option-label">Expires</span>
+              <Segmented
+                options={EXPIRY}
+                value={String(expiry) as (typeof EXPIRY)[number]['value']}
+                onChange={(v) => setExpiry(Number(v) as ExpiryMinutes)}
+                label="Code expires after"
+                size="sm"
+                disabled={phase === 'creating'}
+              />
+            </div>
+            {canEncrypt && (
+              <Switch
+                checked={encrypt}
+                onChange={setEncrypt}
+                label="Encrypt"
+                disabled={phase === 'creating'}
+              />
+            )}
+          </div>
+          {encrypt && (
+            <p className="hint enter" style={{ marginTop: -6 }}>
+              End-to-end encrypted. The receiver needs the link or QR code: the code alone won&apos;t open it.
+            </p>
+          )}
+
+          {(errorMsg || (mode === 'file' && docProblem)) && (
             <p role="alert" className="error">
-              {errorMsg}
+              {errorMsg || docProblem}
             </p>
           )}
 
@@ -354,8 +501,8 @@ export function SendSection() {
       )}
 
       {view === 'code' && transfer && (
-        <div className="stack center enter" key="code" style={{ gap: 20, paddingTop: 8 }}>
-          <p className="eyebrow">Your code</p>
+        <div className="stack center enter" key="code" style={{ gap: 18, paddingTop: 8 }}>
+          <p className="eyebrow">{transfer.secret ? 'Encrypted · scan or open the link' : 'Your code'}</p>
 
           <div className="code" aria-live="polite" aria-label={`Code ${transfer.code.split('').join(' ')}`}>
             {transfer.code.split('').map((char, i) => (
@@ -365,16 +512,31 @@ export function SendSection() {
             ))}
           </div>
 
-          <p className="hint">Type it on your other device.</p>
+          <div className="qr-block enter">
+            <QrCode value={link} />
+            <button className="link" onClick={copyLink}>
+              {copied ? 'Link copied' : 'Copy link'}
+            </button>
+          </div>
+
+          <p className="hint">
+            {transfer.secret
+              ? 'Scan the QR code or open the link on your other device.'
+              : 'Type the code, scan the QR code, or open the link on your other device.'}
+          </p>
 
           <div className={`timer${uploading ? ' timer--busy' : ''}`} aria-hidden>
             <div
               className="timer-bar"
-              style={uploading ? undefined : { transform: `scaleX(${(secondsLeft ?? 0) / (EXPIRY_MINUTES * 60)})` }}
+              style={uploading ? undefined : { transform: `scaleX(${(secondsLeft ?? 0) / transfer.totalSeconds})` }}
             />
           </div>
           <p className="hint" style={{ marginTop: -8 }}>
-            {uploading ? `Uploading ${sentKind}…` : `${formatSeconds(secondsLeft)} left · works once`}
+            {uploading
+              ? transfer.count > 1
+                ? `Uploading ${Math.min(uploaded + 1, transfer.count)} of ${transfer.count}…`
+                : `Uploading ${noun}…`
+              : `${formatSeconds(secondsLeft, transfer.totalSeconds)} left · works once`}
           </p>
 
           <button className="link" onClick={cancel}>
@@ -388,7 +550,7 @@ export function SendSection() {
           <div>
             <p className="title">Code expired</p>
             <p className="hint" style={{ marginTop: 6 }}>
-              It wasn&apos;t used within {EXPIRY_MINUTES} minutes.
+              It wasn&apos;t used in time.
             </p>
           </div>
           <button className="btn btn-primary" onClick={handleGenerate} disabled={!canSend}>
@@ -409,7 +571,7 @@ export function SendSection() {
           <div>
             <p className="title">Received</p>
             <p className="hint" style={{ marginTop: 6 }}>
-              Your {sentKind} arrived on the other device.
+              Your {noun} arrived on the other device.
             </p>
           </div>
           <button className="btn btn-primary" onClick={reset}>
@@ -419,6 +581,30 @@ export function SendSection() {
       )}
     </div>
   );
+}
+
+function imagesFrom(data: DataTransfer | null): File[] {
+  if (!data) return [];
+  const files = Array.from(data.files).filter((f) => f.type.startsWith('image/'));
+  if (files.length) return files;
+  const one = imageFromDataTransfer(data);
+  return one ? [one] : [];
+}
+
+/** Gives a resized or converted image the extension that matches its new type. */
+function renameFor(name: string, type: string): string {
+  if (!isAllowedImageType(type)) return name;
+  const ext = IMAGE_EXTENSIONS[type];
+  const current = fileExtension(name);
+  if (current === ext || (ext === 'jpg' && current === 'jpeg')) return name;
+  const base = current ? name.slice(0, -(current.length + 1)) : name;
+  return `${base || 'image'}.${ext}`;
+}
+
+function nounFor(kind: TransferMode, count: number): string {
+  if (kind === 'text') return 'text';
+  if (count > 1) return `${count} ${kind}s`;
+  return kind;
 }
 
 function EmptyDrop({ title, sub, onClick }: { title: string; sub: string; onClick: () => void }) {
@@ -445,19 +631,20 @@ export function FileTile({ name, size }: { name: string; size: number | null }) 
   const dot = name.lastIndexOf('.');
   const ext = dot > 0 ? name.slice(dot + 1).toUpperCase() : 'FILE';
   return (
-    <div className="file-tile enter">
+    <div className="file-tile">
       <span className="file-badge">{ext.slice(0, 4)}</span>
       <span className="file-meta">
         <span className="file-name">{name}</span>
-        {size !== null && <span className="hint">{formatBytes(size)}</span>}
+        {size !== null && size > 0 && <span className="hint">{formatBytes(size)}</span>}
       </span>
     </div>
   );
 }
 
-function formatSeconds(total: number | null) {
-  if (total === null) return `${EXPIRY_MINUTES}:00`;
-  const m = Math.floor(total / 60);
-  const s = total % 60;
+function formatSeconds(total: number | null, fallback: number) {
+  const t = total ?? fallback;
+  if (t >= 3600) return '60:00';
+  const m = Math.floor(t / 60);
+  const s = t % 60;
   return `${m}:${String(s).padStart(2, '0')}`;
 }

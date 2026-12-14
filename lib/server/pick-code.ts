@@ -18,7 +18,7 @@ const SHORT_MAX_ACTIVE = 999;
 /** Codes to try, in order. The caller inserts them until one is free. */
 export async function candidateCodes(supabase: SupabaseClient): Promise<string[]> {
   const fiveCharOnly = Array.from({ length: 5 }, () => generateCode(5));
-  if (guessingSuspected()) return fiveCharOnly;
+  if (await guessingSuspected()) return fiveCharOnly;
 
   const now = new Date().toISOString();
   const { count, error } = await supabase

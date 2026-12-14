@@ -1,8 +1,10 @@
-import { NextResponse } from 'next/server';
+import { after, NextResponse } from 'next/server';
 import { createAdminClient } from '@/lib/supabase/admin';
 import { isValidCodeFormat } from '@/lib/code-generator';
 import { hashSenderToken } from '@/lib/server/sender-token';
 import { errorResponse } from '@/lib/server/responses';
+import { maybeCleanup } from '@/lib/server/cleanup';
+import { reportError } from '@/lib/server/alert';
 
 export type TransferStatus = 'uploading' | 'waiting' | 'consumed' | 'expired';
 
@@ -16,7 +18,10 @@ export async function GET(request: Request, { params }: { params: Promise<{ code
   }
 
   try {
-    const { data: transfer, error } = await createAdminClient()
+    const supabase = createAdminClient();
+    // Senders poll this, so it also keeps cleanup going (at most once a minute).
+    after(() => maybeCleanup(supabase));
+    const { data: transfer, error } = await supabase
       .from('transfers')
       .select('ready, consumed_at, expires_at')
       .eq('sender_token_hash', hashSenderToken(token))
@@ -34,7 +39,7 @@ export async function GET(request: Request, { params }: { params: Promise<{ code
 
     return NextResponse.json({ status }, { headers: { 'Cache-Control': 'no-store' } });
   } catch (error) {
-    console.error('Error reading transfer status:', error);
+    reportError('transfer status', error);
     return errorResponse(500, 'INTERNAL_SERVER_ERROR', 'An unexpected error occurred');
   }
 }

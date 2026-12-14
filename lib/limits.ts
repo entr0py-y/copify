@@ -1,7 +1,22 @@
 // Limits and settings shared by the browser and the server.
 
 export const MAX_CONTENT_LENGTH = 50_000;
-export const EXPIRY_MINUTES = 10;
+// Encrypted text travels as base64 of UTF-8 bytes plus a nonce and tag, so it
+// can be up to about 5.4x longer than the text itself.
+export const MAX_ENCRYPTED_CONTENT_LENGTH = 300_000;
+
+// How long a code stays usable. The sender picks one of these.
+export const EXPIRY_OPTIONS = [1, 10, 60] as const;
+export type ExpiryMinutes = (typeof EXPIRY_OPTIONS)[number];
+export const EXPIRY_MINUTES: ExpiryMinutes = 10; // default
+export function isExpiryOption(n: unknown): n is ExpiryMinutes {
+  return (EXPIRY_OPTIONS as readonly unknown[]).includes(n);
+}
+
+// Several images or files can travel under one code.
+export const MAX_ITEMS = 10;
+// Bytes that encryption adds to each item (12-byte nonce + 16-byte tag).
+export const E2E_OVERHEAD_BYTES = 28;
 
 export const STORAGE_BUCKET = 'transfers';
 // Largest image or file upload. Keep in step with the storage bucket's
@@ -70,3 +85,6 @@ export function formatBytes(bytes: number): string {
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
+
+/** All items of one transfer together. Same as the per-file cap. */
+export const MAX_TOTAL_BYTES = MAX_UPLOAD_MB * 1024 * 1024;

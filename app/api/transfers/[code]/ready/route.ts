@@ -1,12 +1,15 @@
 import { NextResponse } from 'next/server';
 import { createAdminClient } from '@/lib/supabase/admin';
 import { isValidCodeFormat } from '@/lib/code-generator';
-import { MAX_IMAGE_BYTES, MAX_UPLOAD_LABEL, STORAGE_BUCKET } from '@/lib/limits';
+import { MAX_TOTAL_BYTES, MAX_UPLOAD_LABEL, STORAGE_BUCKET } from '@/lib/limits';
+import type { StoredItem } from '@/lib/transfer-types';
 import { hashSenderToken } from '@/lib/server/sender-token';
 import { errorResponse } from '@/lib/server/responses';
+import { reportError } from '@/lib/server/alert';
+import { wipeRows } from '@/lib/server/cleanup';
 
-// Called by the sender after uploading the image. The transfer only becomes
-// claimable once the server has checked that the file really is in storage.
+// Called by the sender after uploading. The transfer only becomes claimable
+// once the server has checked that every file really is in storage.
 export async function POST(request: Request, { params }: { params: Promise<{ code: string }> }) {
   const { code } = await params;
   const token = request.headers.get('x-sender-token');
@@ -16,16 +19,16 @@ export async function POST(request: Request, { params }: { params: Promise<{ cod
 
   try {
     const supabase = createAdminClient();
+    // Looked up by token alone: a used short code's row may have been renamed.
     const { data: transfer, error } = await supabase
       .from('transfers')
-      .select('id, kind, ready, storage_path, mime_type, expires_at')
+      .select('id, kind, ready, storage_path, items, expires_at')
       .eq('sender_token_hash', hashSenderToken(token))
       .maybeSingle();
-    // Looked up by token alone: a used short code's row may have been renamed
-    // to free the code for someone else.
     if (error) throw error;
 
-    if (!transfer || transfer.kind === 'text' || !transfer.storage_path) {
+    const items = (transfer?.items ?? null) as StoredItem[] | null;
+    if (!transfer || transfer.kind === 'text' || !items?.length) {
       return errorResponse(404, 'NOT_FOUND', 'Transfer not found');
     }
     if (transfer.ready) return NextResponse.json({ ok: true });
@@ -33,26 +36,28 @@ export async function POST(request: Request, { params }: { params: Promise<{ cod
       return errorResponse(410, 'EXPIRED', 'Transfer has expired');
     }
 
-    const { data: info, error: infoError } = await supabase.storage
-      .from(STORAGE_BUCKET)
-      .info(transfer.storage_path);
-    if (infoError || !info) {
-      return errorResponse(409, 'UPLOAD_MISSING', 'The upload has not finished');
+    let total = 0;
+    for (const item of items) {
+      const { data: info, error: infoError } = await supabase.storage.from(STORAGE_BUCKET).info(item.path);
+      if (infoError || !info) {
+        return errorResponse(409, 'UPLOAD_MISSING', 'The upload has not finished');
+      }
+      total += info.size ?? 0;
     }
-    if ((info.size ?? 0) > MAX_IMAGE_BYTES) {
-      await supabase.storage.from(STORAGE_BUCKET).remove([transfer.storage_path]);
-      return errorResponse(400, 'FILE_TOO_LARGE', `File is larger than ${MAX_UPLOAD_LABEL}`);
+    if (total > MAX_TOTAL_BYTES) {
+      await wipeRows(supabase, [{ id: transfer.id, storage_path: transfer.storage_path, items }]);
+      return errorResponse(400, 'TOO_LARGE', `Larger than ${MAX_UPLOAD_LABEL}`);
     }
 
     const { error: updateError } = await supabase
       .from('transfers')
-      .update({ ready: true, size_bytes: info.size ?? null })
+      .update({ ready: true, size_bytes: total })
       .eq('id', transfer.id);
     if (updateError) throw updateError;
 
     return NextResponse.json({ ok: true });
   } catch (error) {
-    console.error('Error finishing upload:', error);
+    reportError('finish upload', error);
     return errorResponse(500, 'INTERNAL_SERVER_ERROR', 'An unexpected error occurred');
   }
 }

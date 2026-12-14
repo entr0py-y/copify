@@ -557,6 +557,208 @@ textarea.field {
   white-space: nowrap;
 }
 
+/* ── Thumbnails and file lists ─────────────────────────── */
+
+.thumbs {
+  width: 100%;
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+}
+
+.thumbs--one {
+  grid-template-columns: 1fr;
+}
+
+.thumb {
+  position: relative;
+  aspect-ratio: 1;
+  overflow: hidden;
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  animation-delay: calc(var(--i, 0) * 40ms);
+}
+
+.thumbs--one .thumb {
+  aspect-ratio: auto;
+  max-height: 240px;
+}
+
+.thumb img {
+  width: 100%;
+  height: 100%;
+  display: block;
+  object-fit: cover;
+}
+
+.thumbs--one .thumb img {
+  max-height: 240px;
+  object-fit: contain;
+}
+
+.thumb-remove {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  width: 24px;
+  height: 24px;
+  display: grid;
+  place-items: center;
+  background: rgba(22, 21, 20, 0.72);
+  color: var(--paper);
+  border-radius: 50%;
+  font-size: 15px;
+  line-height: 1;
+  transition: background 0.2s, transform 0.15s var(--ease);
+}
+
+.thumb-remove:hover {
+  background: var(--ink);
+}
+
+.thumb-remove:active {
+  transform: scale(0.92);
+}
+
+.thumb-remove--inline {
+  position: static;
+  flex: none;
+  background: transparent;
+  color: var(--muted);
+  border: 1px solid var(--line-strong);
+}
+
+.thumb-remove--inline:hover {
+  background: var(--paper-deep);
+  color: var(--ink);
+}
+
+.thumbs--result .thumb {
+  transition: transform 0.2s var(--ease), border-color 0.2s;
+}
+
+.thumbs--result .thumb:hover {
+  transform: translateY(-2px);
+  border-color: var(--line-strong);
+}
+
+.file-list {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.file-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  animation: enter 0.35s var(--ease) both;
+}
+
+.file-row .file-tile {
+  max-width: none;
+  min-width: 0;
+}
+
+.file-list--result {
+  padding: 14px 16px;
+  background: var(--white);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+
+/* ── Send options ──────────────────────────────────────── */
+
+.options {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+}
+
+.option {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.options .seg--sm .seg-option {
+  padding: 0 10px;
+}
+
+.option-label {
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.switch-track {
+  position: relative;
+  width: 36px;
+  height: 22px;
+  background: var(--beige);
+  border-radius: 11px;
+  transition: background 0.25s var(--ease);
+}
+
+.switch-thumb {
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 16px;
+  height: 16px;
+  background: var(--white);
+  border-radius: 50%;
+  box-shadow: 0 1px 2px rgba(22, 21, 20, 0.2);
+  transition: transform 0.25s var(--ease);
+}
+
+.switch[aria-checked='true'] {
+  color: var(--ink);
+}
+
+.switch[aria-checked='true'] .switch-track {
+  background: var(--ink);
+}
+
+.switch[aria-checked='true'] .switch-thumb {
+  transform: translateX(14px);
+}
+
+/* ── QR code ───────────────────────────────────────────── */
+
+.qr-block {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+
+.qr {
+  padding: 10px;
+  box-sizing: content-box;
+  background: var(--white);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+
+.qr svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
 /* ── Buttons ──────────────────────────────────────────── */
 
 .btn {
