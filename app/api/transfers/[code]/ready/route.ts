@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { createAdminClient } from '@/lib/supabase/admin';
 import { isValidCodeFormat } from '@/lib/code-generator';
-import { MAX_IMAGE_BYTES, STORAGE_BUCKET } from '@/lib/limits';
+import { MAX_IMAGE_BYTES, MAX_UPLOAD_LABEL, STORAGE_BUCKET } from '@/lib/limits';
 import { hashSenderToken } from '@/lib/server/sender-token';
 import { errorResponse } from '@/lib/server/responses';
 
@@ -41,7 +41,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ cod
     }
     if ((info.size ?? 0) > MAX_IMAGE_BYTES) {
       await supabase.storage.from(STORAGE_BUCKET).remove([transfer.storage_path]);
-      return errorResponse(400, 'IMAGE_TOO_LARGE', 'File is larger than 10 MB');
+      return errorResponse(400, 'FILE_TOO_LARGE', `File is larger than ${MAX_UPLOAD_LABEL}`);
     }
 
     const { error: updateError } = await supabase

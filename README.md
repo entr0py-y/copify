@@ -36,6 +36,8 @@ rate limited per IP (in memory, per server instance).
    Then run [`supabase/migration-003-files.sql`](./supabase/migration-003-files.sql),
    which adds small-file transfers. Allowed types are listed in
    [`lib/limits.ts`](./lib/limits.ts) (`FILE_EXTENSIONS`).
+   Finally run [`supabase/migration-004-50mb.sql`](./supabase/migration-004-50mb.sql),
+   which raises the upload limit to 50 MB (`MAX_UPLOAD_MB` in `lib/limits.ts`).
 2. **Environment.** Copy `.env.example` to `.env.local` and fill in the values
    from Supabase → Project Settings → API. `SUPABASE_SERVICE_ROLE_KEY` is
    secret: it must only ever be set on the server.

@@ -1,6 +1,6 @@
 'use client';
 
-import { MAX_IMAGE_BYTES, isAllowedImageType } from './limits';
+import { MAX_IMAGE_BYTES, MAX_UPLOAD_LABEL, isAllowedImageType } from './limits';
 
 const EXTENSION_TYPES: Record<string, string> = {
   png: 'image/png',
@@ -40,7 +40,7 @@ export async function prepareImage(file: File): Promise<PreparedImage> {
   } catch {
     throw new Error(
       file.size > MAX_IMAGE_BYTES
-        ? 'This image is larger than 10 MB and could not be resized in this browser.'
+        ? `This image is larger than ${MAX_UPLOAD_LABEL} and could not be resized in this browser.`
         : 'This image format is not supported. Try PNG, JPEG, WebP, GIF or HEIC.'
     );
   }

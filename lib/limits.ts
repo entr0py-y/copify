@@ -4,7 +4,12 @@ export const MAX_CONTENT_LENGTH = 50_000;
 export const EXPIRY_MINUTES = 10;
 
 export const STORAGE_BUCKET = 'transfers';
-export const MAX_IMAGE_BYTES = 10 * 1024 * 1024; // keep in step with the bucket's file_size_limit
+// Largest image or file upload. Keep in step with the storage bucket's
+// file_size_limit (supabase/migration-004-50mb.sql). Supabase's free plan allows up to 50 MB.
+export const MAX_UPLOAD_MB = 50;
+export const MAX_UPLOAD_LABEL = `${MAX_UPLOAD_MB} MB`;
+
+export const MAX_IMAGE_BYTES = MAX_UPLOAD_MB * 1024 * 1024;
 
 export const ALLOWED_IMAGE_TYPES = [
   'image/png',
@@ -32,7 +37,7 @@ export const IMAGE_EXTENSIONS: Record<AllowedImageType, string> = {
 
 // Small documents ("File" transfers). They are stored and served as opaque
 // downloads, never displayed in the page.
-export const MAX_FILE_BYTES = 10 * 1024 * 1024; // keep in step with the bucket's file_size_limit
+export const MAX_FILE_BYTES = MAX_UPLOAD_MB * 1024 * 1024;
 export const FILE_STORAGE_TYPE = 'application/octet-stream';
 export const FILE_EXTENSIONS = [
   'pdf', 'stl', 'obj', '3mf', 'step', 'stp', 'gcode',

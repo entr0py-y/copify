@@ -6,6 +6,7 @@ import {
   MAX_CONTENT_LENGTH,
   MAX_IMAGE_BYTES,
   MAX_FILE_BYTES,
+  MAX_UPLOAD_LABEL,
   STORAGE_BUCKET,
   cleanFileName,
   fileExtension,
@@ -59,7 +60,7 @@ export async function POST(request: Request) {
       return errorResponse(400, 'INVALID_IMAGE', 'Image size is missing');
     }
     if (size_bytes > MAX_IMAGE_BYTES) {
-      return errorResponse(400, 'IMAGE_TOO_LARGE', 'Image is larger than 10 MB');
+      return errorResponse(400, 'IMAGE_TOO_LARGE', `Image is larger than ${MAX_UPLOAD_LABEL}`);
     }
     insert = {
       kind: 'image',
@@ -78,7 +79,7 @@ export async function POST(request: Request) {
       return errorResponse(400, 'INVALID_FILE', 'File size is missing');
     }
     if (size_bytes > MAX_FILE_BYTES) {
-      return errorResponse(400, 'FILE_TOO_LARGE', 'File is larger than 10 MB');
+      return errorResponse(400, 'FILE_TOO_LARGE', `File is larger than ${MAX_UPLOAD_LABEL}`);
     }
     insert = {
       kind: 'file',

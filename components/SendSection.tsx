@@ -6,6 +6,7 @@ import {
   FILE_ACCEPT,
   FILE_STORAGE_TYPE,
   MAX_FILE_BYTES,
+  MAX_UPLOAD_LABEL,
   STORAGE_BUCKET,
   formatBytes,
   isAllowedFileName,
@@ -101,7 +102,7 @@ export function SendSection() {
     if (!isAllowedFileName(file.name)) {
       setErrorMsg('This file type is not supported. Try PDF, STL, OBJ, 3MF, STEP, Office documents, text or ZIP.');
     } else if (file.size > MAX_FILE_BYTES) {
-      setErrorMsg('This file is larger than 10 MB.');
+      setErrorMsg(`This file is larger than ${MAX_UPLOAD_LABEL}.`);
     }
   };
 
@@ -276,7 +277,7 @@ export function SendSection() {
               ) : (
                 <EmptyDrop
                   title="Choose an image"
-                  sub="or drop or paste it here · up to 10 MB"
+                  sub={`or drop or paste it here · up to ${MAX_UPLOAD_LABEL}`}
                   onClick={() => imageInputRef.current?.click()}
                 />
               )}
@@ -322,7 +323,7 @@ export function SendSection() {
               ) : (
                 <EmptyDrop
                   title="Choose a file"
-                  sub="PDF, STL, 3MF, STEP, Office, ZIP… · up to 10 MB"
+                  sub={`PDF, STL, 3MF, STEP, Office, ZIP… · up to ${MAX_UPLOAD_LABEL}`}
                   onClick={() => docInputRef.current?.click()}
                 />
               )}
