@@ -36,6 +36,3 @@ export function isValidCodeFormat(code: string): boolean {
   if (code.length !== CODE_LENGTH) return false;
   return code.split('').every((char) => ALPHABET.includes(char));
 }
-
-export const MAX_CONTENT_LENGTH = 50_000;
-export const EXPIRY_MINUTES = 10;

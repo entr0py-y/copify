@@ -23,8 +23,8 @@ const dancingScript = Dancing_Script({
 });
 
 export const metadata: Metadata = {
-  title: "Copify | Instant Text Transfer",
-  description: "Move text between devices instantly using a 5-character code. No login required.",
+  title: "Copify | Instant Text & Image Transfer",
+  description: "Move text and images between devices instantly using a 5-character code. No login required.",
   manifest: "/manifest.json",
   appleWebApp: {
     capable: true,

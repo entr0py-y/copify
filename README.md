@@ -1,51 +1,57 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# Copify
 
-## Getting Started
+Move text and images between devices with a 5-character code. No accounts.
 
-First, run the development server:
+- The sender pastes text or picks an image and gets a code.
+- The receiver types the code on another device and gets the text or image.
+- A code works once and expires after 10 minutes. Images are deleted from
+  storage as soon as they are received, and expired transfers are cleaned up.
 
-```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
-```
+Built with Next.js (App Router) and Supabase (Postgres and Storage).
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+## How it works
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+| Step | What happens |
+| --- | --- |
+| Send text | `POST /api/transfers` stores the text and returns a code and a secret sender token. |
+| Send image | The same call returns a one-time signed upload link. The browser uploads straight to Supabase Storage, then calls `POST /api/transfers/<code>/ready`, which checks that the file arrived. |
+| Receive | `POST /api/transfers/<code>/claim` claims the transfer in one database step (the `claim_transfer` function), so it can only succeed once. Text comes back as JSON; an image comes back as the file itself and is then deleted. |
+| Sender status | The sender's screen polls `GET /api/transfers/<code>/status` with its sender token to show "Transfer complete" or "Code expired". |
+| Cancel | `DELETE /api/transfers/<code>` with the sender token removes the transfer and its image. |
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+The browser never reads the database directly. All access goes through these
+routes, which use the server-only service role key. Claims and creations are
+rate limited per IP (in memory, per server instance).
 
-## Learn More
+## Setup
 
-To learn more about Next.js, take a look at the following resources:
+1. **Database.** In the Supabase SQL Editor, run
+   [`supabase/migration.sql`](./supabase/migration.sql) and then
+   [`supabase/migration-002-secure-and-images.sql`](./supabase/migration-002-secure-and-images.sql).
+   The second one locks the table down, adds image support and creates the
+   private `transfers` storage bucket (10 MB limit, image types only).
+2. **Environment.** Copy `.env.example` to `.env.local` and fill in the values
+   from Supabase → Project Settings → API. `SUPABASE_SERVICE_ROLE_KEY` is
+   secret: it must only ever be set on the server.
+3. **Run.**
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+   ```bash
+   npm install
+   npm run dev
+   ```
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
-
-## Deploy on Vercel
-
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+   Open http://localhost:3000.
 
 ## Deploy on Render
 
-This app must be deployed as a Render **Web Service**, not a Static Site, because the
-transfer API runs in Next.js route handlers.
-
-The included [`render.yaml`](./render.yaml) configures the service to build with
-`npm run build` and run with `npm start`. Add these environment variables in the
-Render service settings:
+Deploy as a Render **Web Service** (not a Static Site): the API runs in
+Next.js route handlers. [`render.yaml`](./render.yaml) builds with
+`npm run build` and starts with `npm start`. Set these environment variables
+on the service:
 
 - `NEXT_PUBLIC_SUPABASE_URL`
 - `NEXT_PUBLIC_SUPABASE_ANON_KEY`
+- `SUPABASE_SERVICE_ROLE_KEY`
 
-The Supabase migration in [`supabase/migration.sql`](./supabase/migration.sql) must
-also be applied to the project before creating transfers.
+The rate limiter keeps its counts in memory, which is fine for one instance.
+If you scale to several instances, move it to a shared store such as Redis.

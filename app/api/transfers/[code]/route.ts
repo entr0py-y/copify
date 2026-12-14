@@ -1,69 +1,37 @@
 import { NextResponse } from 'next/server';
-import { createClient } from '@/lib/supabase/server';
+import { createAdminClient } from '@/lib/supabase/admin';
 import { isValidCodeFormat } from '@/lib/code-generator';
+import { STORAGE_BUCKET } from '@/lib/limits';
+import { hashSenderToken } from '@/lib/server/sender-token';
+import { errorResponse } from '@/lib/server/responses';
 
-export async function GET(
-  request: Request,
-  { params }: { params: Promise<{ code: string }> }
-) {
+// Sender cancels a transfer: the code stops working and the image is deleted.
+export async function DELETE(request: Request, { params }: { params: Promise<{ code: string }> }) {
+  const { code } = await params;
+  const token = request.headers.get('x-sender-token');
+  if (!isValidCodeFormat(code) || !token) {
+    return errorResponse(400, 'INVALID_REQUEST', 'Missing code or sender token');
+  }
+
   try {
-    const { code } = await params;
-    const upperCode = code.toUpperCase();
-
-    if (!isValidCodeFormat(upperCode)) {
-      return NextResponse.json(
-        { error: 'INVALID_CODE', message: 'Invalid code format' },
-        { status: 400 }
-      );
-    }
-
-    const supabase = await createClient();
-
-    const { data: transfer, error } = await supabase
+    const supabase = createAdminClient();
+    const { data: deleted, error } = await supabase
       .from('transfers')
-      .select('*')
-      .eq('code', upperCode)
-      .single();
+      .delete()
+      .eq('code', code)
+      .eq('sender_token_hash', hashSenderToken(token))
+      .select('storage_path');
+    if (error) throw error;
 
-    if (error || !transfer) {
-      return NextResponse.json(
-        { error: 'NOT_FOUND', message: 'Code not found' },
-        { status: 404 }
-      );
+    const paths = (deleted ?? []).map((r) => r.storage_path).filter((p): p is string => Boolean(p));
+    if (paths.length > 0) {
+      const { error: removeError } = await supabase.storage.from(STORAGE_BUCKET).remove(paths);
+      if (removeError) console.error('Failed to delete cancelled image', removeError);
     }
 
-    if (transfer.consumed_at) {
-      return NextResponse.json(
-        { error: 'CONSUMED', message: 'Transfer already retrieved' },
-        { status: 410 }
-      );
-    }
-
-    if (new Date(transfer.expires_at) < new Date()) {
-      return NextResponse.json(
-        { error: 'EXPIRED', message: 'Transfer has expired' },
-        { status: 410 }
-      );
-    }
-
-    const { error: updateError } = await supabase
-      .from('transfers')
-      .update({ consumed_at: new Date().toISOString() })
-      .eq('code', upperCode);
-
-    if (updateError) {
-      throw updateError;
-    }
-
-    return NextResponse.json(
-      { content: transfer.content },
-      { status: 200 }
-    );
+    return NextResponse.json({ ok: true });
   } catch (error) {
-    console.error('Error retrieving transfer:', error);
-    return NextResponse.json(
-      { error: 'INTERNAL_SERVER_ERROR', message: 'An unexpected error occurred' },
-      { status: 500 }
-    );
+    console.error('Error cancelling transfer:', error);
+    return errorResponse(500, 'INTERNAL_SERVER_ERROR', 'An unexpected error occurred');
   }
 }

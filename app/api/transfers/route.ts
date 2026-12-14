@@ -1,78 +1,116 @@
-import { NextResponse } from 'next/server';
-import { createClient } from '@/lib/supabase/server';
-import { generateCode, MAX_CONTENT_LENGTH, EXPIRY_MINUTES } from '@/lib/code-generator';
+import { after, NextResponse } from 'next/server';
+import { createAdminClient } from '@/lib/supabase/admin';
+import { generateCode } from '@/lib/code-generator';
+import {
+  EXPIRY_MINUTES,
+  IMAGE_EXTENSIONS,
+  MAX_CONTENT_LENGTH,
+  MAX_IMAGE_BYTES,
+  STORAGE_BUCKET,
+  isAllowedImageType,
+} from '@/lib/limits';
+import { clientIp, rateLimit } from '@/lib/server/rate-limit';
+import { generateSenderToken, hashSenderToken } from '@/lib/server/sender-token';
+import { errorResponse, tooManyRequests } from '@/lib/server/responses';
+import { cleanupExpiredTransfers } from '@/lib/server/cleanup';
+
+const CREATE_LIMIT = 30; // per IP per window
+const CREATE_WINDOW_MS = 10 * 60 * 1000;
+
+type TransferInsert =
+  | { kind: 'text'; content: string; ready: true }
+  | { kind: 'image'; storage_path: string; mime_type: string; size_bytes: number; ready: false };
 
 export async function POST(request: Request) {
+  const limited = rateLimit(`create:${clientIp(request)}`, CREATE_LIMIT, CREATE_WINDOW_MS);
+  if (!limited.ok) return tooManyRequests(limited.retryAfterSeconds);
+
+  let body: Record<string, unknown>;
   try {
-    // Rate limiting would go here
-    
-    let body;
-    try {
-      body = await request.json();
-    } catch (e) {
-      return NextResponse.json(
-        { error: 'INVALID_REQUEST', message: 'Invalid JSON body' },
-        { status: 400 }
-      );
-    }
+    body = await request.json();
+  } catch {
+    return errorResponse(400, 'INVALID_REQUEST', 'Invalid JSON body');
+  }
 
+  const kind = body.kind ?? 'text';
+  let insert: TransferInsert;
+
+  if (kind === 'text') {
     const { content } = body;
-
-    if (!content || typeof content !== 'string' || content.trim().length === 0) {
-      return NextResponse.json(
-        { error: 'INVALID_CONTENT', message: 'Content must be a non-empty string' },
-        { status: 400 }
-      );
+    if (typeof content !== 'string' || content.trim().length === 0) {
+      return errorResponse(400, 'INVALID_CONTENT', 'Content must be a non-empty string');
     }
-
     if (content.length > MAX_CONTENT_LENGTH) {
+      return errorResponse(400, 'INVALID_CONTENT', `Text is longer than ${MAX_CONTENT_LENGTH.toLocaleString()} characters`);
+    }
+    insert = { kind: 'text', content, ready: true };
+  } else if (kind === 'image') {
+    const { mime_type, size_bytes } = body;
+    if (typeof mime_type !== 'string' || !isAllowedImageType(mime_type)) {
+      return errorResponse(400, 'INVALID_IMAGE', 'Only PNG, JPEG, WebP, GIF and HEIC images are supported');
+    }
+    if (typeof size_bytes !== 'number' || !Number.isInteger(size_bytes) || size_bytes <= 0) {
+      return errorResponse(400, 'INVALID_IMAGE', 'Image size is missing');
+    }
+    if (size_bytes > MAX_IMAGE_BYTES) {
+      return errorResponse(400, 'IMAGE_TOO_LARGE', 'Image is larger than 10 MB');
+    }
+    insert = {
+      kind: 'image',
+      storage_path: `${crypto.randomUUID()}.${IMAGE_EXTENSIONS[mime_type]}`,
+      mime_type,
+      size_bytes,
+      ready: false,
+    };
+  } else {
+    return errorResponse(400, 'INVALID_REQUEST', 'kind must be "text" or "image"');
+  }
+
+  try {
+    const supabase = createAdminClient();
+    after(() => cleanupExpiredTransfers(supabase).catch((e) => console.error('Cleanup failed:', e)));
+
+    const senderToken = generateSenderToken();
+    const expires_at = new Date(Date.now() + EXPIRY_MINUTES * 60 * 1000).toISOString();
+
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const code = generateCode();
+      const { error } = await supabase.from('transfers').insert({
+        ...insert,
+        code,
+        expires_at,
+        sender_token_hash: hashSenderToken(senderToken),
+      });
+
+      if (error?.code === '23505') continue; // code already taken, try another
+      if (error) throw error;
+
+      if (insert.kind === 'text') {
+        return NextResponse.json({ code, expires_at, sender_token: senderToken }, { status: 201 });
+      }
+
+      const { data: upload, error: uploadError } = await supabase.storage
+        .from(STORAGE_BUCKET)
+        .createSignedUploadUrl(insert.storage_path);
+      if (uploadError || !upload) {
+        await supabase.from('transfers').delete().eq('code', code);
+        throw uploadError ?? new Error('No signed upload URL returned');
+      }
+
       return NextResponse.json(
-        { error: 'INVALID_CONTENT', message: `Content exceeds maximum length of ${MAX_CONTENT_LENGTH} characters` },
-        { status: 400 }
+        {
+          code,
+          expires_at,
+          sender_token: senderToken,
+          upload: { path: upload.path, token: upload.token },
+        },
+        { status: 201 }
       );
     }
 
-    const supabase = await createClient();
-    const expires_at = new Date(Date.now() + EXPIRY_MINUTES * 60 * 1000).toISOString();
-    
-    let attempts = 0;
-    const maxAttempts = 5;
-
-    while (attempts < maxAttempts) {
-      const code = generateCode();
-      
-      const { error } = await supabase
-        .from('transfers')
-        .insert({
-          code,
-          content,
-          expires_at
-        });
-
-      if (!error) {
-        return NextResponse.json(
-          { code, expires_at },
-          { status: 201 }
-        );
-      }
-
-      if (error.code === '23505') {
-        attempts++;
-        continue;
-      }
-
-      throw error;
-    }
-
-    return NextResponse.json(
-      { error: 'GENERATION_FAILED', message: 'Failed to generate a unique transfer code' },
-      { status: 500 }
-    );
+    return errorResponse(500, 'GENERATION_FAILED', 'Failed to generate a unique transfer code');
   } catch (error) {
     console.error('Error creating transfer:', error);
-    return NextResponse.json(
-      { error: 'INTERNAL_SERVER_ERROR', message: 'An unexpected error occurred' },
-      { status: 500 }
-    );
+    return errorResponse(500, 'INTERNAL_SERVER_ERROR', 'An unexpected error occurred');
   }
 }

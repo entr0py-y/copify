@@ -35,7 +35,7 @@ export function HomeClient() {
       style={{ textAlign: 'center', marginBottom: '3rem' }}
     >
       <h2 className="heading-editorial">
-        Move text between devices.
+        Move text &amp; images between devices.
         <br />
         <span style={{ color: 'var(--accent-dim)', textShadow: 'none' }}>Instantly.</span>
       </h2>
