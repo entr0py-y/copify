@@ -4,7 +4,7 @@ import {
   cleanFileName,
   fileExtension,
   formatBytes,
-  isAllowedFileName,
+  storageExtension,
   isAllowedMediaType,
   isExpiryOption,
   isVideoType,
@@ -17,11 +17,16 @@ describe('file names', () => {
     expect(fileExtension('.hidden')).toBe('');
   });
 
-  it('allows documents and 3D files, not executables', () => {
-    expect(isAllowedFileName('report.pdf')).toBe(true);
-    expect(isAllowedFileName('bracket.3mf')).toBe(true);
-    expect(isAllowedFileName('setup.exe')).toBe(false);
-    expect(isAllowedFileName('page.html')).toBe(false);
+  it('stores any file under a plain extension', () => {
+    expect(storageExtension('report.PDF')).toBe('pdf');
+    expect(storageExtension('setup.exe')).toBe('exe');
+    expect(storageExtension('Makefile')).toBe('bin');
+    expect(storageExtension('weird.ext with spaces')).toBe('bin');
+    expect(storageExtension('a.' + 'x'.repeat(40))).toBe('bin');
+  });
+
+  it('shortens long names without an extension cleanly', () => {
+    expect(cleanFileName('n'.repeat(200))).toBe('n'.repeat(120));
   });
 
   it('strips paths and unsafe characters', () => {

@@ -1,6 +1,6 @@
 # Copify
 
-Move text, photos, videos and small files (PDF, STL, …) between devices with a short code. No accounts.
+Move text, photos, videos and any kind of file between devices with a short code. No accounts.
 
 - The sender pastes text, or picks up to 10 photos, videos or files (50 MB in total), and gets a code,
   a QR code and a link.
@@ -43,7 +43,7 @@ database (`rate_counters`), so they survive restarts.
 1. **Database.** In the Supabase SQL Editor, run these in order:
    1. [`migration.sql`](./supabase/migration.sql)
    2. [`migration-002-secure-and-images.sql`](./supabase/migration-002-secure-and-images.sql): locks the table down, creates the private `transfers` bucket
-   3. [`migration-003-files.sql`](./supabase/migration-003-files.sql): small-file transfers (allowed types: `FILE_EXTENSIONS` in [`lib/limits.ts`](./lib/limits.ts))
+   3. [`migration-003-files.sql`](./supabase/migration-003-files.sql): file transfers (any type of file)
    4. [`migration-004-50mb.sql`](./supabase/migration-004-50mb.sql): 50 MB upload limit (`MAX_UPLOAD_MB`)
    5. [`migration-005-items-e2e-limits.sql`](./supabase/migration-005-items-e2e-limits.sql): several items per code, encryption, receipts, database-backed rate limits
    6. [`migration-006-videos.sql`](./supabase/migration-006-videos.sql): lets the bucket take MP4, MOV, WebM and 3GP videos (`ALLOWED_VIDEO_TYPES`)

@@ -72,25 +72,20 @@ export const MEDIA_EXTENSIONS: Record<AllowedMediaType, string> = {
   'video/3gpp': '3gp',
 };
 
-// Small documents ("File" transfers). They are stored and served as opaque
-// downloads, never displayed in the page.
+// "File" transfers take any type of file. They are stored and served as
+// opaque bytes and only ever downloaded, never opened in the page.
 export const MAX_FILE_BYTES = MAX_UPLOAD_MB * 1024 * 1024;
 export const FILE_STORAGE_TYPE = 'application/octet-stream';
-export const FILE_EXTENSIONS = [
-  'pdf', 'stl', 'obj', '3mf', 'step', 'stp', 'gcode',
-  'txt', 'md', 'csv', 'json', 'rtf', 'epub',
-  'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx', 'odt', 'ods', 'odp',
-  'zip',
-] as const;
-export const FILE_ACCEPT = FILE_EXTENSIONS.map((e) => `.${e}`).join(',');
 
 export function fileExtension(name: string): string {
   const dot = name.lastIndexOf('.');
   return dot > 0 ? name.slice(dot + 1).toLowerCase() : '';
 }
 
-export function isAllowedFileName(name: string): boolean {
-  return (FILE_EXTENSIONS as readonly string[]).includes(fileExtension(name));
+/** The extension used in the storage path: the file's own if it's plain, otherwise "bin". */
+export function storageExtension(name: string): string {
+  const ext = fileExtension(name);
+  return /^[a-z0-9]{1,16}$/.test(ext) ? ext : 'bin';
 }
 
 /** A safe display and download name: no paths, control characters or quotes, at most 120 characters. */
@@ -99,6 +94,7 @@ export function cleanFileName(name: string): string {
   const cleaned = base.replace(/[\u0000-\u001f\u007f"<>|:*?]/g, '').trim();
   if (cleaned.length <= 120) return cleaned;
   const ext = fileExtension(cleaned);
+  if (!ext || ext.length > 16) return cleaned.slice(0, 120);
   return `${cleaned.slice(0, 120 - ext.length - 1)}.${ext}`;
 }
 

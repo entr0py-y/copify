@@ -26,7 +26,7 @@ const jetbrainsMono = JetBrains_Mono({
 
 export const metadata: Metadata = {
   title: 'Copify | Instant Text & Image Transfer',
-  description: 'Move text, images and small files between devices instantly using a short code. No login required.',
+  description: 'Move text, photos, videos and files between devices instantly using a short code. No login required.',
   manifest: '/manifest.json',
   appleWebApp: {
     capable: true,

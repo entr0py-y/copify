@@ -4,7 +4,6 @@ import { createClient } from '@/lib/supabase/client';
 import {
   E2E_OVERHEAD_BYTES,
   EXPIRY_MINUTES,
-  FILE_ACCEPT,
   FILE_STORAGE_TYPE,
   IMAGE_EXTENSIONS,
   MAX_CONTENT_LENGTH,
@@ -14,7 +13,6 @@ import {
   STORAGE_BUCKET,
   fileExtension,
   formatBytes,
-  isAllowedFileName,
   isAllowedImageType,
   type ExpiryMinutes,
 } from '@/lib/limits';
@@ -141,9 +139,9 @@ export function SendSection({ shared }: { shared?: SharedPayload | null }) {
   };
 
   const docTotal = docs.reduce((sum, f) => sum + f.size, 0);
-  const badDoc = docs.find((d) => !isAllowedFileName(d.name));
-  const docProblem = badDoc
-    ? `${badDoc.name}: this file type is not supported. Try PDF, STL, 3MF, STEP, Office documents, text or ZIP.`
+  const emptyDoc = docs.find((d) => d.size === 0);
+  const docProblem = emptyDoc
+    ? `${emptyDoc.name} is empty.`
     : docTotal > MAX_TOTAL_BYTES
       ? `Together these files are larger than ${MAX_UPLOAD_LABEL}.`
       : '';
@@ -452,14 +450,13 @@ export function SendSection({ shared }: { shared?: SharedPayload | null }) {
               ) : (
                 <EmptyDrop
                   title="Choose files"
-                  sub={`PDF, STL, 3MF, STEP, Office, ZIP… · up to ${MAX_ITEMS}, ${MAX_UPLOAD_LABEL} total`}
+                  sub={`Any type · up to ${MAX_ITEMS}, ${MAX_UPLOAD_LABEL} total`}
                   onClick={() => docInputRef.current?.click()}
                 />
               )}
               <input
                 ref={docInputRef}
                 type="file"
-                accept={FILE_ACCEPT}
                 multiple
                 hidden
                 onChange={(e) => {

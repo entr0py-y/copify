@@ -11,8 +11,7 @@ import {
   MAX_UPLOAD_LABEL,
   STORAGE_BUCKET,
   cleanFileName,
-  fileExtension,
-  isAllowedFileName,
+  storageExtension,
   isAllowedMediaType,
   isExpiryOption,
 } from '@/lib/limits';
@@ -67,9 +66,9 @@ function parseItems(kind: 'image' | 'file', raw: unknown): StoredItem[] {
       return { path: `${folder}/${i}.${MEDIA_EXTENSIONS[mime]}`, mime_type: mime, file_name: name || null, size_bytes: size };
     }
 
-    const name = typeof item.file_name === 'string' ? cleanFileName(item.file_name) : '';
-    if (!name || !isAllowedFileName(name)) throw new BadRequest('INVALID_FILE', `${name || 'A file'}: this file type is not supported`);
-    return { path: `${folder}/${i}.${fileExtension(name)}`, mime_type: FILE_STORAGE_TYPE, file_name: name, size_bytes: size };
+    // Any type of file. A name is only for display and download.
+    const name = (typeof item.file_name === 'string' ? cleanFileName(item.file_name) : '') || 'file';
+    return { path: `${folder}/${i}.${storageExtension(name)}`, mime_type: FILE_STORAGE_TYPE, file_name: name, size_bytes: size };
   });
 
   if (total > MAX_TOTAL_BYTES) throw new BadRequest('TOO_LARGE', `Together these are larger than ${MAX_UPLOAD_LABEL}`);

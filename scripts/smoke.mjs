@@ -70,10 +70,6 @@ console.log('Text');
 console.log('Validation');
 {
   check((await create({ kind: 'text', content: 'x', expires_minutes: 5 })).status === 400, 'rejects other expiry times');
-  check(
-    (await create({ kind: 'file', items: [{ file_name: 'a.exe', size_bytes: 10 }] })).status === 400,
-    'rejects unsupported file types'
-  );
   const tooMany = Array.from({ length: 11 }, (_, i) => ({ file_name: `${i}.pdf`, size_bytes: 10 }));
   check((await create({ kind: 'file', items: tooMany })).status === 400, 'rejects more than 10 items');
 }
@@ -99,11 +95,11 @@ if (!SUPABASE_URL || !ANON_KEY) {
   const { status, body } = await create({
     kind: 'file',
     items: [
-      { file_name: 'one.pdf', size_bytes: files[0].length },
-      { file_name: 'two.stl', size_bytes: files[1].length },
+      { file_name: 'setup.exe', size_bytes: files[0].length },
+      { file_name: 'Makefile', size_bytes: files[1].length },
     ],
   });
-  check(status === 201 && body?.uploads?.length === 2, 'creates a 2-file transfer', JSON.stringify(body));
+  check(status === 201 && body?.uploads?.length === 2, 'creates a 2-file transfer (any type, even no extension)', JSON.stringify(body));
 
   const early = await claim(body.code);
   check(early.status === 409, 'not receivable before the upload finishes', String(early.status));
@@ -120,7 +116,7 @@ if (!SUPABASE_URL || !ANON_KEY) {
     downloads.every((d, i) => Buffer.from(d).equals(files[i])),
     'both files arrive byte for byte'
   );
-  check(got.body.items[1].file_name === 'two.stl', 'keeps file names');
+  check(got.body.items[0].file_name === 'setup.exe' && got.body.items[1].file_name === 'Makefile', 'keeps file names');
 
   const status2 = await api(`/api/transfers/${body.code}/status`, { headers: { 'x-sender-token': body.sender_token } });
   check(status2.body?.status === 'consumed', "sender's screen sees it was received");
