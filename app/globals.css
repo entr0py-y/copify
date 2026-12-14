@@ -1115,6 +1115,30 @@ textarea.field {
   flex-grow: 1;
 }
 
+/* While the phone keyboard is open for the code, everything behind the
+   card is softly blurred (see useKeyboardDock). */
+.shell::before {
+  content: '';
+  position: fixed;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+  opacity: 0;
+  background: rgba(244, 240, 232, 0.25);
+  -webkit-backdrop-filter: blur(14px);
+  backdrop-filter: blur(14px);
+  transition: opacity 0.35s var(--ease);
+}
+
+.kbd-open .shell::before {
+  opacity: 1;
+}
+
+.stage > .card {
+  position: relative;
+  z-index: 2;
+}
+
 /* Rarely needed (say, ten received thumbnails on a phone): the card
    scrolls inside itself rather than pushing the page past the screen. */
 .stage > .card {

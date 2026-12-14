@@ -9,6 +9,8 @@ const KEYBOARD_MIN_PX = 120; // smaller viewport changes are browser bars, not a
  * On phones, while an input inside `anchorRef` has focus and the on-screen
  * keyboard is open, slides the surrounding `.card` up so the anchor sits
  * just above the keyboard. Slides back when the keyboard closes.
+ * While docked, <html> carries the `kbd-open` class (the page behind the
+ * card is blurred).
  */
 export function useKeyboardDock(anchorRef: RefObject<HTMLElement | null>, enabled: boolean) {
   useEffect(() => {
@@ -37,6 +39,7 @@ export function useKeyboardDock(anchorRef: RefObject<HTMLElement | null>, enable
           offset = 0;
         }
         card.style.transform = offset ? `translateY(${Math.round(offset)}px)` : '';
+        document.documentElement.classList.toggle('kbd-open', keyboardOpen && focused);
       });
     };
 
@@ -53,6 +56,7 @@ export function useKeyboardDock(anchorRef: RefObject<HTMLElement | null>, enable
       document.removeEventListener('focusin', update);
       document.removeEventListener('focusout', update);
       card.style.transform = '';
+      document.documentElement.classList.remove('kbd-open');
     };
   }, [anchorRef, enabled]);
 }
