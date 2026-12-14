@@ -15,7 +15,7 @@ export default function Home() {
         <a href="/" className="logo" aria-label="Copify home">
           <Logo />
         </a>
-        <span className="topbar-note">No account needed</span>
+        <span className="topbar-note">Free · no sign-up</span>
       </header>
 
       <main className="stage">

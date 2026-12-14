@@ -39,6 +39,7 @@ html {
 }
 
 body {
+  min-height: 100vh; /* fallback for Safari < 15.4 */
   min-height: 100dvh;
   -webkit-tap-highlight-color: transparent;
   background: var(--paper);
@@ -79,6 +80,7 @@ button:disabled {
 /* ── Page ─────────────────────────────────────────────── */
 
 .shell {
+  min-height: 100vh; /* fallback for Safari < 15.4 */
   min-height: 100dvh;
   display: flex;
   flex-direction: column;
@@ -104,26 +106,24 @@ button:disabled {
   border-radius: 8px;
 }
 
-.logo-front {
-  transform-box: fill-box;
-  animation: logo-copy 0.9s 0.2s var(--ease) both;
+.logo-dot {
+  animation: logo-dot 0.9s 0.2s var(--ease) both;
   transition: transform 0.3s var(--ease);
 }
 
-.logo:hover .logo-front {
-  transform: translate(1.5px, 1.5px);
+.logo:hover .logo-dot {
+  transform: translateX(2px);
 }
 
-@keyframes logo-copy {
+@keyframes logo-dot {
   from {
-    transform: translate(-8px, -8px);
+    opacity: 0;
+    transform: translateX(-9px);
   }
 }
 
 .topbar-note {
-  font-family: var(--font-serif);
-  font-size: 18px;
-  line-height: 1;
+  font-size: 13px;
   color: var(--muted);
 }
 

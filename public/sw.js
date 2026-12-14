@@ -5,7 +5,7 @@
 // - Built assets under /_next/static/ have hashed names and never change, so
 //   they are served from cache first.
 
-const CACHE_NAME = 'copify-v2';
+const CACHE_NAME = 'copify-v3';
 const PRECACHE = ['/', '/manifest.json', '/icon-192.png', '/icon-512.png'];
 
 self.addEventListener('install', (event) => {
