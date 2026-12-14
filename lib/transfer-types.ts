@@ -10,13 +10,22 @@ export type StoredItem = {
   mime_type: string;
   file_name: string | null;
   size_bytes: number;
+  /** Storage paths of the parts, in order, when the file was split. */
+  parts?: string[];
 };
+
+/** Where an item's bytes are in storage: one object, or its parts in order. */
+export function itemPaths(item: Pick<StoredItem, 'path' | 'parts'>): string[] {
+  return item.parts?.length ? item.parts : [item.path];
+}
 
 /** What the sender declares for each item when creating a transfer. */
 export type ItemDeclaration = {
   mime_type: string;
   size_bytes: number;
   file_name?: string;
+  /** Sizes of the parts as uploaded, when the file is split. They add up to size_bytes. */
+  part_sizes?: number[];
 };
 
 export type CreateRequest =
@@ -33,12 +42,13 @@ export type CreateResponse = {
   code: string;
   expires_at: string;
   sender_token: string;
+  /** One signed upload per part, items in order and each item's parts in order. */
   uploads?: { path: string; token: string }[];
 };
 
-/** An item ready to download, with a short-lived signed URL. */
+/** An item ready to download: short-lived signed URLs for its parts, in order. */
 export type ClaimedItem = {
-  url: string;
+  urls: string[];
   mime_type: string;
   file_name: string | null;
   size_bytes: number;

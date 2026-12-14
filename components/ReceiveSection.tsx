@@ -24,7 +24,7 @@ const isCompleteLength = (code: string) => (CODE_LENGTHS as readonly number[]).i
 export function ReceiveSection({ active = true, incoming }: { active?: boolean; incoming?: IncomingLink | null }) {
   const [code, setCode] = useState('');
   const [status, setStatus] = useState<'idle' | 'loading' | 'success' | 'error'>('idle');
-  const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
+  const [progress, setProgress] = useState<{ done: number; total: number; percent: number | null } | null>(null);
   const [result, setResult] = useState<Result | null>(null);
   const [errorMsg, setErrorMsg] = useState('');
   const [notice, setNotice] = useState('');
@@ -100,16 +100,26 @@ export function ReceiveSection({ active = true, incoming }: { active?: boolean; 
       }
 
       // Download each item straight from storage, then confirm so it's deleted.
-      setProgress({ done: 0, total: data.items.length });
+      // Big files come in parts: fetch each, decrypt it, and join them.
+      const totalParts = data.items.reduce((sum, item) => sum + item.urls.length, 0);
+      const split = totalParts > data.items.length;
+      let partsDone = 0;
+      setProgress({ done: 0, total: data.items.length, percent: split ? 0 : null });
       const files: ReceivedFile[] = [];
       for (const [i, item] of data.items.entries()) {
-        const download = await fetch(item.url, { cache: 'no-store' });
-        if (!download.ok) throw new Error('Download failed. Check your connection.');
-        let blob = await download.blob();
         const type = data.kind === 'image' ? item.mime_type : 'application/octet-stream';
-        blob = key && data.encrypted ? await decryptBlob(key.key, blob, type) : new Blob([blob], { type });
+        const pieces: Blob[] = [];
+        for (const url of item.urls) {
+          const download = await fetch(url, { cache: 'no-store' });
+          if (!download.ok) throw new Error('Download failed. Check your connection.');
+          const piece = await download.blob();
+          pieces.push(key && data.encrypted ? await decryptBlob(key.key, piece, type) : piece);
+          partsDone++;
+          if (split) setProgress({ done: i, total: data.items.length, percent: Math.floor((partsDone / totalParts) * 100) });
+        }
+        const blob = new Blob(pieces, { type });
         files.push({ blob, url: URL.createObjectURL(blob), name: nameFor(item.file_name, type, code, i) });
-        setProgress({ done: i + 1, total: data.items.length });
+        setProgress({ done: i + 1, total: data.items.length, percent: split ? Math.floor((partsDone / totalParts) * 100) : null });
       }
       fetch('/api/receipts', { method: 'POST', headers: { 'x-receipt': data.receipt } }).catch(() => {});
 
@@ -346,7 +356,9 @@ export function ReceiveSection({ active = true, incoming }: { active?: boolean; 
         />
         <p className="hint">
           {progress
-            ? `Downloading ${Math.min(progress.done + 1, progress.total)} of ${progress.total}…`
+            ? progress.percent !== null
+              ? `Downloading… ${progress.percent}%`
+              : `Downloading ${Math.min(progress.done + 1, progress.total)} of ${progress.total}…`
             : 'From your other device'}
         </p>
       </div>

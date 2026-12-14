@@ -72,6 +72,55 @@ console.log('Validation');
   check((await create({ kind: 'text', content: 'x', expires_minutes: 5 })).status === 400, 'rejects other expiry times');
   const tooMany = Array.from({ length: 11 }, (_, i) => ({ file_name: `${i}.pdf`, size_bytes: 10 }));
   check((await create({ kind: 'file', items: tooMany })).status === 400, 'rejects more than 10 items');
+  const MB = 1024 * 1024;
+  check(
+    (await create({ kind: 'file', items: [{ file_name: 'big.bin', size_bytes: 60 * MB }] })).status === 400,
+    'rejects a file over 50 MB that is not split into parts'
+  );
+  check(
+    (await create({ kind: 'file', items: [{ file_name: 'big.bin', size_bytes: 60 * MB, part_sizes: [40 * MB, 10 * MB] }] })).status === 400,
+    "rejects parts that don't add up"
+  );
+  check(
+    (await create({ kind: 'file', items: [{ file_name: 'big.bin', size_bytes: 60 * MB, part_sizes: [60 * MB] }] })).status === 400,
+    'rejects a part over 50 MB'
+  );
+  const huge = Array.from({ length: 6 }, () => 40 * MB);
+  check(
+    (await create({ kind: 'file', items: [{ file_name: 'huge.bin', size_bytes: 240 * MB, part_sizes: huge }] })).status === 400,
+    'rejects more than 200 MB in total'
+  );
+}
+
+console.log('Big file in parts');
+{
+  const partBytes = [randomBytes(3000), randomBytes(3000), randomBytes(1234)];
+  const whole = Buffer.concat(partBytes);
+  const { status, body } = await create({
+    kind: 'file',
+    items: [{ file_name: 'movie.mkv', size_bytes: whole.length, part_sizes: partBytes.map((p) => p.length) }],
+  });
+  check(status === 201 && body?.uploads?.length === 3, 'one upload link per part', JSON.stringify(body));
+  const sent = await Promise.all(body.uploads.map((u, i) => upload(u.path, u.token, partBytes[i])));
+  check(sent.every(Boolean), 'uploads all three parts');
+  const ready = await api(`/api/transfers/${body.code}/ready`, { method: 'POST', headers: { 'x-sender-token': body.sender_token } });
+  check(ready.status === 200, 'ready once every part is there', JSON.stringify(ready.body));
+  const got = await claim(body.code);
+  const urls = got.body?.items?.[0]?.urls ?? [];
+  check(urls.length === 3, 'receives the three parts in order', JSON.stringify(got.body));
+  const joined = Buffer.concat(await Promise.all(urls.map((u) => fetch(u).then(async (r) => Buffer.from(await r.arrayBuffer())))));
+  check(joined.equals(whole), 'joined parts match the original file byte for byte');
+  if (got.body?.receipt) await api('/api/receipts', { method: 'POST', headers: { 'x-receipt': got.body.receipt } });
+  const SERVICE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  if (SERVICE_KEY) {
+    const folder = body.uploads[0].path.split('/')[0];
+    const list = await fetch(`${SUPABASE_URL}/storage/v1/object/list/transfers`, {
+      method: 'POST',
+      headers: { apikey: SERVICE_KEY, Authorization: `Bearer ${SERVICE_KEY}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ prefix: folder }),
+    }).then((r) => r.json());
+    check(Array.isArray(list) && list.length === 0, 'every part is deleted once the receiver confirms', JSON.stringify(list));
+  }
 }
 
 console.log('Encrypted text');
@@ -111,7 +160,7 @@ if (!SUPABASE_URL || !ANON_KEY) {
 
   const got = await claim(body.code);
   check(got.body?.items?.length === 2 && got.body?.receipt, 'receives two download links', JSON.stringify(got.body));
-  const downloads = await Promise.all(got.body.items.map((i) => fetch(i.url).then((r) => r.arrayBuffer())));
+  const downloads = await Promise.all(got.body.items.map((i) => fetch(i.urls[0]).then((r) => r.arrayBuffer())));
   check(
     downloads.every((d, i) => Buffer.from(d).equals(files[i])),
     'both files arrive byte for byte'
@@ -154,7 +203,7 @@ console.log('Video');
   const got = await claim(body.code);
   const item = got.body?.items?.[0];
   check(item?.mime_type === 'video/mp4' && item?.file_name === 'clip.mp4', 'receives it as video/mp4', JSON.stringify(got.body));
-  const down = item ? Buffer.from(await (await fetch(item.url)).arrayBuffer()) : null;
+  const down = item ? Buffer.from(await (await fetch(item.urls[0])).arrayBuffer()) : null;
   check(down?.equals(bytes), 'downloaded video matches what was sent');
   if (got.body?.receipt) await api('/api/receipts', { method: 'POST', headers: { 'x-receipt': got.body.receipt } });
   const bad = await create({ kind: 'image', items: [{ mime_type: 'video/x-msvideo', size_bytes: 10 }] });

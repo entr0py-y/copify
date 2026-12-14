@@ -1,8 +1,8 @@
 import { NextResponse } from 'next/server';
 import { createAdminClient } from '@/lib/supabase/admin';
 import { isValidCodeFormat } from '@/lib/code-generator';
-import { MAX_TOTAL_BYTES, MAX_UPLOAD_LABEL, STORAGE_BUCKET } from '@/lib/limits';
-import type { StoredItem } from '@/lib/transfer-types';
+import { E2E_OVERHEAD_BYTES, MAX_TOTAL_BYTES, MAX_UPLOAD_LABEL, STORAGE_BUCKET } from '@/lib/limits';
+import { itemPaths, type StoredItem } from '@/lib/transfer-types';
 import { hashSenderToken } from '@/lib/server/sender-token';
 import { errorResponse } from '@/lib/server/responses';
 import { reportError } from '@/lib/server/alert';
@@ -36,15 +36,14 @@ export async function POST(request: Request, { params }: { params: Promise<{ cod
       return errorResponse(410, 'EXPIRED', 'Transfer has expired');
     }
 
-    let total = 0;
-    for (const item of items) {
-      const { data: info, error: infoError } = await supabase.storage.from(STORAGE_BUCKET).info(item.path);
-      if (infoError || !info) {
-        return errorResponse(409, 'UPLOAD_MISSING', 'The upload has not finished');
-      }
-      total += info.size ?? 0;
+    // Every part of every item must be in storage.
+    const paths = items.flatMap(itemPaths);
+    const infos = await Promise.all(paths.map((path) => supabase.storage.from(STORAGE_BUCKET).info(path)));
+    if (infos.some((info) => info.error || !info.data)) {
+      return errorResponse(409, 'UPLOAD_MISSING', 'The upload has not finished');
     }
-    if (total > MAX_TOTAL_BYTES) {
+    const total = infos.reduce((sum, info) => sum + (info.data?.size ?? 0), 0);
+    if (total > MAX_TOTAL_BYTES + paths.length * E2E_OVERHEAD_BYTES) {
       await wipeRows(supabase, [{ id: transfer.id, storage_path: transfer.storage_path, items }]);
       return errorResponse(400, 'TOO_LARGE', `Larger than ${MAX_UPLOAD_LABEL}`);
     }

@@ -1,7 +1,7 @@
 import 'server-only';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { STORAGE_BUCKET } from '@/lib/limits';
-import type { StoredItem } from '@/lib/transfer-types';
+import { itemPaths, type StoredItem } from '@/lib/transfer-types';
 import { reportError } from './alert';
 
 // Rows are kept for an hour after expiry so the sender's status check can
@@ -9,14 +9,15 @@ import { reportError } from './alert';
 const ROW_RETENTION_MS = 60 * 60 * 1000;
 // Received files are normally deleted at once (the receiver sends a receipt).
 // If the receipt never comes, they go once their download links have expired.
-export const DOWNLOAD_LINK_SECONDS = 180;
+// Long enough to fetch every part of a 200 MB transfer on a slow connection.
+export const DOWNLOAD_LINK_SECONDS = 15 * 60;
 const RECEIVED_FILE_GRACE_MS = (DOWNLOAD_LINK_SECONDS + 60) * 1000;
 const MIN_INTERVAL_MS = 60 * 1000;
 
 type FileRow = { id: string; storage_path: string | null; items: StoredItem[] | null };
 
 export function storagePaths(row: Pick<FileRow, 'storage_path' | 'items'>): string[] {
-  const paths = (row.items ?? []).map((i) => i.path);
+  const paths = (row.items ?? []).flatMap(itemPaths);
   if (row.storage_path) paths.push(row.storage_path);
   return paths;
 }

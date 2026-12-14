@@ -7,6 +7,9 @@ import {
   MAX_CONTENT_LENGTH,
   MAX_ENCRYPTED_CONTENT_LENGTH,
   MAX_ITEMS,
+  MAX_PARTS,
+  MAX_PART_BYTES,
+  E2E_OVERHEAD_BYTES,
   MAX_TOTAL_BYTES,
   MAX_UPLOAD_LABEL,
   STORAGE_BUCKET,
@@ -15,7 +18,7 @@ import {
   isAllowedMediaType,
   isExpiryOption,
 } from '@/lib/limits';
-import type { StoredItem } from '@/lib/transfer-types';
+import { itemPaths, type StoredItem } from '@/lib/transfer-types';
 import { clientIp, rateLimit } from '@/lib/server/rate-limit';
 import { generateSenderToken, hashSenderToken } from '@/lib/server/sender-token';
 import { errorResponse, tooManyRequests } from '@/lib/server/responses';
@@ -43,6 +46,25 @@ class BadRequest extends Error {
   }
 }
 
+/**
+ * Files over the storage per-file limit arrive in parts. Returns the parts'
+ * storage paths, or undefined for a file stored whole.
+ */
+function parseParts(raw: unknown, size: number, path: string): string[] | undefined {
+  if (raw === undefined || raw === null) {
+    if (size > MAX_PART_BYTES) throw new BadRequest('INVALID_ITEMS', 'Large files must be sent in parts');
+    return undefined;
+  }
+  const sizes = Array.isArray(raw) ? raw : [];
+  const valid =
+    sizes.length >= 1 &&
+    sizes.length <= MAX_PARTS &&
+    sizes.every((n) => typeof n === 'number' && Number.isInteger(n) && n > 0 && n <= MAX_PART_BYTES) &&
+    sizes.reduce((sum: number, n: number) => sum + n, 0) === size;
+  if (!valid) throw new BadRequest('INVALID_ITEMS', "An item's parts don't add up");
+  return sizes.length > 1 ? sizes.map((_, p) => `${path}.part${p}`) : undefined;
+}
+
 function parseItems(kind: 'image' | 'file', raw: unknown): StoredItem[] {
   if (!Array.isArray(raw) || raw.length === 0) throw new BadRequest('INVALID_ITEMS', 'Add at least one item');
   if (raw.length > MAX_ITEMS) throw new BadRequest('TOO_MANY_ITEMS', `Send at most ${MAX_ITEMS} items at a time`);
@@ -63,15 +85,24 @@ function parseItems(kind: 'image' | 'file', raw: unknown): StoredItem[] {
         throw new BadRequest('INVALID_IMAGE', 'Only PNG, JPEG, WebP, GIF and HEIC images and MP4, MOV, WebM and 3GP videos are supported');
       }
       const name = typeof item.file_name === 'string' ? cleanFileName(item.file_name) : '';
-      return { path: `${folder}/${i}.${MEDIA_EXTENSIONS[mime]}`, mime_type: mime, file_name: name || null, size_bytes: size };
+      const path = `${folder}/${i}.${MEDIA_EXTENSIONS[mime]}`;
+      const parts = parseParts(item.part_sizes, size, path);
+      return { path, mime_type: mime, file_name: name || null, size_bytes: size, ...(parts ? { parts } : {}) };
     }
 
     // Any type of file. A name is only for display and download.
     const name = (typeof item.file_name === 'string' ? cleanFileName(item.file_name) : '') || 'file';
-    return { path: `${folder}/${i}.${storageExtension(name)}`, mime_type: FILE_STORAGE_TYPE, file_name: name, size_bytes: size };
+    const path = `${folder}/${i}.${storageExtension(name)}`;
+    const parts = parseParts(item.part_sizes, size, path);
+    return { path, mime_type: FILE_STORAGE_TYPE, file_name: name, size_bytes: size, ...(parts ? { parts } : {}) };
   });
 
-  if (total > MAX_TOTAL_BYTES) throw new BadRequest('TOO_LARGE', `Together these are larger than ${MAX_UPLOAD_LABEL}`);
+  // Encryption adds a few bytes to every part.
+  const partCount = items.reduce((sum, item) => sum + itemPaths(item).length, 0);
+  if (partCount > MAX_PARTS) throw new BadRequest('TOO_LARGE', `Together these are larger than ${MAX_UPLOAD_LABEL}`);
+  if (total > MAX_TOTAL_BYTES + partCount * E2E_OVERHEAD_BYTES) {
+    throw new BadRequest('TOO_LARGE', `Together these are larger than ${MAX_UPLOAD_LABEL}`);
+  }
   return items;
 }
 
@@ -138,17 +169,17 @@ export async function POST(request: Request) {
       const created = { code, expires_at, sender_token: senderToken };
       if (!insert.items) return NextResponse.json(created, { status: 201 });
 
-      const uploads: { path: string; token: string }[] = [];
-      for (const item of insert.items) {
-        const { data: upload, error: uploadError } = await supabase.storage
-          .from(STORAGE_BUCKET)
-          .createSignedUploadUrl(item.path);
-        if (uploadError || !upload) {
-          await supabase.from('transfers').delete().eq('id', row.id);
-          throw uploadError ?? new Error('No signed upload URL returned');
-        }
-        uploads.push({ path: upload.path, token: upload.token });
+      // One signed upload per part: items in order, each item's parts in order.
+      const paths = insert.items.flatMap(itemPaths);
+      const signed = await Promise.all(
+        paths.map((path) => supabase.storage.from(STORAGE_BUCKET).createSignedUploadUrl(path))
+      );
+      const failed = signed.find((s) => s.error || !s.data);
+      if (failed) {
+        await supabase.from('transfers').delete().eq('id', row.id);
+        throw failed.error ?? new Error('No signed upload URL returned');
       }
+      const uploads = signed.map((s) => ({ path: s.data!.path, token: s.data!.token }));
       return NextResponse.json({ ...created, uploads }, { status: 201 });
     }
 

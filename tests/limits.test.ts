@@ -74,3 +74,14 @@ describe('media types', () => {
     expect(isVideoType('image/png')).toBe(false);
   });
 });
+
+describe('splitting big files', () => {
+  it('splits at 40 MB and keeps small files whole', async () => {
+    const { partSizes, PART_BYTES, MAX_PART_BYTES } = await import('@/lib/limits');
+    expect(partSizes(1234)).toEqual([1234]);
+    expect(partSizes(PART_BYTES)).toEqual([PART_BYTES]);
+    expect(partSizes(PART_BYTES * 2 + 5)).toEqual([PART_BYTES, PART_BYTES, 5]);
+    // An encrypted part (+28 bytes) still fits the storage limit.
+    expect(PART_BYTES + 28).toBeLessThanOrEqual(MAX_PART_BYTES);
+  });
+});

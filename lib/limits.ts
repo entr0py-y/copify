@@ -15,16 +15,23 @@ export function isExpiryOption(n: unknown): n is ExpiryMinutes {
 
 // Several images or files can travel under one code.
 export const MAX_ITEMS = 10;
-// Bytes that encryption adds to each item (12-byte nonce + 16-byte tag).
+// Bytes that encryption adds to each part (12-byte nonce + 16-byte tag).
 export const E2E_OVERHEAD_BYTES = 28;
 
 export const STORAGE_BUCKET = 'transfers';
-// Largest image, video or file upload. Keep in step with the storage bucket's
-// file_size_limit (supabase/migration-004-50mb.sql). Supabase's free plan allows up to 50 MB.
-export const MAX_UPLOAD_MB = 50;
+// Most one code can carry, all items together.
+export const MAX_UPLOAD_MB = 200;
 export const MAX_UPLOAD_LABEL = `${MAX_UPLOAD_MB} MB`;
+export const MAX_TOTAL_BYTES = MAX_UPLOAD_MB * 1024 * 1024;
 
-export const MAX_IMAGE_BYTES = MAX_UPLOAD_MB * 1024 * 1024;
+// Supabase's free plan stores files of at most 50 MB (the bucket's
+// file_size_limit, supabase/migration-004-50mb.sql). Bigger files are split
+// into parts in the browser and joined again on the receiving device.
+export const MAX_PART_BYTES = 50 * 1024 * 1024;
+export const PART_BYTES = 40 * 1024 * 1024; // size the browser splits at
+export const MAX_PARTS = Math.ceil(MAX_TOTAL_BYTES / PART_BYTES) + MAX_ITEMS;
+
+export const MAX_IMAGE_BYTES = MAX_TOTAL_BYTES;
 
 export const ALLOWED_IMAGE_TYPES = [
   'image/png',
@@ -74,7 +81,6 @@ export const MEDIA_EXTENSIONS: Record<AllowedMediaType, string> = {
 
 // "File" transfers take any type of file. They are stored and served as
 // opaque bytes and only ever downloaded, never opened in the page.
-export const MAX_FILE_BYTES = MAX_UPLOAD_MB * 1024 * 1024;
 export const FILE_STORAGE_TYPE = 'application/octet-stream';
 
 export function fileExtension(name: string): string {
@@ -104,5 +110,9 @@ export function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-/** All items of one transfer together. Same as the per-file cap. */
-export const MAX_TOTAL_BYTES = MAX_UPLOAD_MB * 1024 * 1024;
+/** Sizes of the parts a file of `size` bytes is uploaded in (before encryption). */
+export function partSizes(size: number): number[] {
+  const sizes: number[] = [];
+  for (let left = size; left > 0; left -= PART_BYTES) sizes.push(Math.min(PART_BYTES, left));
+  return sizes;
+}

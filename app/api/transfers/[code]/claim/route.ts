@@ -2,7 +2,7 @@ import { after, NextResponse } from 'next/server';
 import { createAdminClient } from '@/lib/supabase/admin';
 import { isValidCodeFormat } from '@/lib/code-generator';
 import { STORAGE_BUCKET } from '@/lib/limits';
-import type { ClaimResponse, StoredItem } from '@/lib/transfer-types';
+import { itemPaths, type ClaimResponse, type StoredItem } from '@/lib/transfer-types';
 import { clientIp, rateLimit } from '@/lib/server/rate-limit';
 import { errorResponse, tooManyRequests } from '@/lib/server/responses';
 import { recordMissedClaim } from '@/lib/server/guess-guard';
@@ -66,10 +66,16 @@ export async function POST(request: Request, { params }: { params: Promise<{ cod
     if (items.length === 0) throw new Error(`Transfer ${code} has no files`);
 
     // Short-lived links: the browser downloads straight from storage.
+    const paths = items.flatMap(itemPaths);
     const { data: signed, error: signError } = await supabase.storage
       .from(STORAGE_BUCKET)
-      .createSignedUrls(items.map((i) => i.path), DOWNLOAD_LINK_SECONDS);
+      .createSignedUrls(paths, DOWNLOAD_LINK_SECONDS);
     if (signError || !signed) throw signError ?? new Error('No download links returned');
+    const urlFor = (path: string) => {
+      const url = signed[paths.indexOf(path)]?.signedUrl;
+      if (!url) throw new Error(`No download link for ${path}`);
+      return url;
+    };
 
     // The receiver sends this back once it has everything, and the files are
     // deleted straight away.
@@ -84,11 +90,12 @@ export async function POST(request: Request, { params }: { params: Promise<{ cod
       kind: claimed.kind,
       encrypted: claimed.encrypted,
       receipt,
-      items: items.map((item, i) => {
-        const url = signed[i]?.signedUrl;
-        if (!url) throw new Error(`No download link for ${item.path}`);
-        return { url, mime_type: item.mime_type, file_name: item.file_name, size_bytes: item.size_bytes };
-      }),
+      items: items.map((item) => ({
+        urls: itemPaths(item).map(urlFor),
+        mime_type: item.mime_type,
+        file_name: item.file_name,
+        size_bytes: item.size_bytes,
+      })),
     };
     return NextResponse.json(body, { headers: noStore });
   } catch (error) {

@@ -10,6 +10,7 @@ import {
   MAX_ITEMS,
   MAX_TOTAL_BYTES,
   MAX_UPLOAD_LABEL,
+  partSizes,
   STORAGE_BUCKET,
   fileExtension,
   formatBytes,
@@ -49,12 +50,15 @@ type Transfer = {
   sender_token: string;
   kind: TransferMode;
   count: number;
+  parts: number; // uploads in all; more than count when big files are split
   totalSeconds: number;
   secret: string | null; // encryption key for the link, if encrypted
   noun: string; // what was sent, for messages: "text", "2 videos"…
 };
 
 type Prepared = { blob: Blob; type: string; name: string };
+/** One upload: a whole file, or a part of a big one (encrypted just before it's sent). */
+type Part = { blob: Blob; type: string };
 
 export function SendSection({ shared }: { shared?: SharedPayload | null }) {
   const [mode, setMode] = useState<TransferMode>('text');
@@ -165,7 +169,7 @@ export function SendSection({ shared }: { shared?: SharedPayload | null }) {
       const key: E2EKey | null = encrypt && canEncrypt ? await createKey() : null;
       const base = { expires_minutes: expiry, ...(key ? { encrypted: true, key_hash: key.hash } : {}) };
       let body: CreateRequest;
-      let blobs: Blob[] = [];
+      let parts: Part[] = [];
       let prepared: Prepared[] = [];
 
       if (mode === 'text') {
@@ -180,16 +184,27 @@ export function SendSection({ shared }: { shared?: SharedPayload | null }) {
                 })
               )
             : docs.map((f) => ({ blob: f, type: FILE_STORAGE_TYPE, name: f.name }));
-        blobs = key ? await Promise.all(prepared.map((p) => encryptBlob(key.key, p.blob))) : prepared.map((p) => p.blob);
-        const total = blobs.reduce((sum, b) => sum + b.size, 0);
-        if (total > MAX_TOTAL_BYTES - (key ? E2E_OVERHEAD_BYTES : 0)) {
-          throw new Error(`Together these are larger than ${MAX_UPLOAD_LABEL}.`);
-        }
-        body = {
-          kind: mode,
-          items: prepared.map((p, i) => ({ mime_type: p.type, size_bytes: blobs[i].size, file_name: p.name })),
-          ...base,
-        };
+        const total = prepared.reduce((sum, p) => sum + p.blob.size, 0);
+        if (total > MAX_TOTAL_BYTES) throw new Error(`Together these are larger than ${MAX_UPLOAD_LABEL}.`);
+        // Big files go up in parts (storage takes at most 50 MB per file).
+        // Encryption adds the same few bytes to each part, so sizes are known now.
+        const overhead = key ? E2E_OVERHEAD_BYTES : 0;
+        const items = prepared.map((p) => {
+          const sizes = partSizes(p.blob.size);
+          let offset = 0;
+          for (const size of sizes) {
+            parts.push({ blob: p.blob.slice(offset, offset + size), type: key ? 'application/octet-stream' : p.type });
+            offset += size;
+          }
+          const sent = sizes.map((size) => size + overhead);
+          return {
+            mime_type: p.type,
+            size_bytes: sent.reduce((a, b) => a + b, 0),
+            file_name: p.name,
+            ...(sizes.length > 1 ? { part_sizes: sent } : {}),
+          };
+        });
+        body = { kind: mode, items, ...base };
       }
 
       const res = await fetch('/api/transfers', {
@@ -205,7 +220,8 @@ export function SendSection({ shared }: { shared?: SharedPayload | null }) {
         expires_at: data.expires_at,
         sender_token: data.sender_token,
         kind: mode,
-        count: mode === 'text' ? 1 : blobs.length,
+        count: mode === 'text' ? 1 : prepared.length,
+        parts: parts.length,
         totalSeconds: Math.max(1, Math.round((new Date(data.expires_at).getTime() - Date.now()) / 1000)),
         secret: key?.secret ?? null,
         noun: nounFor(mode, prepared.map((p) => p.type)),
@@ -215,8 +231,7 @@ export function SendSection({ shared }: { shared?: SharedPayload | null }) {
 
       // Show the code straight away; uploads run while the other device gets ready.
       if (data.uploads) {
-        const types = prepared.map((p) => (key ? 'application/octet-stream' : p.type));
-        uploadAll(created, data.uploads, blobs, types).catch((err: Error) => {
+        uploadAll(created, data.uploads, parts, key).catch((err: Error) => {
           // Withdraw the code so the receiver doesn't wait on an upload that will never finish.
           fetch(`/api/transfers/${created.code}`, {
             method: 'DELETE',
@@ -233,22 +248,24 @@ export function SendSection({ shared }: { shared?: SharedPayload | null }) {
   const uploadAll = async (
     created: Transfer,
     targets: { path: string; token: string }[],
-    blobs: Blob[],
-    types: string[]
+    parts: Part[],
+    key: E2EKey | null
   ) => {
     const storage = createClient().storage.from(STORAGE_BUCKET);
     let next = 0;
     const worker = async () => {
       while (next < targets.length) {
         const i = next++;
-        const { error } = await storage.uploadToSignedUrl(targets[i].path, targets[i].token, blobs[i], {
-          contentType: types[i],
+        const body = key ? await encryptBlob(key.key, parts[i].blob) : parts[i].blob;
+        const { error } = await storage.uploadToSignedUrl(targets[i].path, targets[i].token, body, {
+          contentType: parts[i].type,
         });
         if (error) throw new Error('Upload failed. Check your connection and try again.');
         setUploaded((n) => n + 1);
       }
     };
-    await Promise.all(Array.from({ length: Math.min(3, targets.length) }, worker));
+    // Encrypting holds a part in memory twice: fewer at once when encrypting.
+    await Promise.all(Array.from({ length: Math.min(key ? 2 : 3, targets.length) }, worker));
 
     const res = await fetch(`/api/transfers/${created.code}/ready`, {
       method: 'POST',
@@ -540,9 +557,11 @@ export function SendSection({ shared }: { shared?: SharedPayload | null }) {
           </div>
           <p className="hint" style={{ marginTop: -8 }}>
             {uploading
-              ? transfer.count > 1
-                ? `Uploading ${Math.min(uploaded + 1, transfer.count)} of ${transfer.count}…`
-                : `Uploading ${noun}…`
+              ? transfer.parts > transfer.count
+                ? `Uploading ${noun}… ${Math.floor((uploaded / transfer.parts) * 100)}%`
+                : transfer.count > 1
+                  ? `Uploading ${Math.min(uploaded + 1, transfer.count)} of ${transfer.count}…`
+                  : `Uploading ${noun}…`
               : `${formatSeconds(secondsLeft, transfer.totalSeconds)} left · works once`}
           </p>
 
