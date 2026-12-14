@@ -1,5 +1,5 @@
 'use client';
-import { useEffect, useRef, useState, type CSSProperties } from 'react';
+import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
 import { toPngBlob } from '@/lib/image-prep';
 import { IMAGE_EXTENSIONS, isAllowedImageType } from '@/lib/limits';
 import { CODE_LENGTHS } from '@/lib/code-generator';
@@ -7,6 +7,8 @@ import { decryptBlob, decryptText, keyFromSecret, type E2EKey } from '@/lib/e2e'
 import type { ClaimResponse } from '@/lib/transfer-types';
 import { FileTile } from './SendSection';
 import { useKeyboardDock } from '@/hooks/useKeyboardDock';
+import { parseCopifyLink } from '@/lib/qr-link';
+import { QrScanner } from './QrScanner';
 
 /** A code (and maybe an encryption key) that arrived through a link or QR code. */
 export type IncomingLink = { id: number; code: string; secret: string | null };
@@ -26,6 +28,8 @@ export function ReceiveSection({ active = true, incoming }: { active?: boolean; 
   const [result, setResult] = useState<Result | null>(null);
   const [errorMsg, setErrorMsg] = useState('');
   const [notice, setNotice] = useState('');
+  const [scanning, setScanning] = useState(false);
+  const [canScan, setCanScan] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const dockRef = useRef<HTMLDivElement>(null);
   const noticeTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -33,12 +37,19 @@ export function ReceiveSection({ active = true, incoming }: { active?: boolean; 
   const typedRef = useRef('');
 
   // On phones, keep the code field just above the on-screen keyboard.
-  useKeyboardDock(dockRef, active && status !== 'success');
+  useKeyboardDock(dockRef, active && status !== 'success' && !scanning);
+
+  useEffect(() => setCanScan(Boolean(navigator.mediaDevices?.getUserMedia)), []);
+
+  // Leaving the tab turns the camera off.
+  useEffect(() => {
+    if (!active) setScanning(false);
+  }, [active]);
 
   // Put the cursor in the code field when this tab is opened.
   useEffect(() => {
-    if (active && status !== 'success' && !incoming) inputRef.current?.focus({ preventScroll: true });
-  }, [active, status, incoming]);
+    if (active && status !== 'success' && !incoming && !scanning) inputRef.current?.focus({ preventScroll: true });
+  }, [active, status, incoming, scanning]);
 
   // Free object URLs when the result is replaced or the section unmounts.
   useEffect(() => {
@@ -114,6 +125,23 @@ export function ReceiveSection({ active = true, incoming }: { active?: boolean; 
       setProgress(null);
     }
   };
+
+  // Kept stable so the scanner doesn't restart the camera on every render.
+  const retrieveRef = useRef(retrieve);
+  retrieveRef.current = retrieve;
+  const handleScan = useCallback((text: string) => {
+    setScanning(false);
+    const parsed = parseCopifyLink(text);
+    if (!parsed) {
+      setErrorMsg("That QR code isn't a Copify code.");
+      setStatus('error');
+      return;
+    }
+    setCode(parsed.code);
+    typedRef.current = parsed.code;
+    retrieveRef.current(parsed.code, parsed.secret);
+  }, []);
+  const closeScanner = useCallback(() => setScanning(false), []);
 
   const handleRetrieve = (e: React.FormEvent) => {
     e.preventDefault();
@@ -282,6 +310,8 @@ export function ReceiveSection({ active = true, incoming }: { active?: boolean; 
     );
   }
 
+  if (scanning) return <QrScanner onResult={handleScan} onClose={closeScanner} />;
+
   return (
     <form className="stack enter" key="form" onSubmit={handleRetrieve} style={{ gap: 20 }}>
       <div ref={dockRef} className="stack center" style={{ gap: 12, paddingTop: 8 }}>
@@ -304,7 +334,7 @@ export function ReceiveSection({ active = true, incoming }: { active?: boolean; 
         <p className="hint">
           {progress
             ? `Downloading ${Math.min(progress.done + 1, progress.total)} of ${progress.total}…`
-            : 'From your other device · or scan its QR code'}
+            : 'From your other device'}
         </p>
       </div>
 
@@ -317,6 +347,30 @@ export function ReceiveSection({ active = true, incoming }: { active?: boolean; 
       <button type="submit" className="btn btn-primary" disabled={!isCompleteLength(code) || status === 'loading'}>
         {status === 'loading' ? <span className="spinner" aria-label="Receiving" /> : 'Receive'}
       </button>
+
+      {canScan && (
+        <button
+          type="button"
+          className="btn btn-ghost"
+          style={{ marginTop: -8 }}
+          onClick={() => {
+            setErrorMsg('');
+            setStatus('idle');
+            setScanning(true);
+          }}
+          disabled={status === 'loading'}
+        >
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden>
+            <path
+              d="M1.5 5V3a1.5 1.5 0 0 1 1.5-1.5h2M11 1.5h2A1.5 1.5 0 0 1 14.5 3v2M14.5 11v2a1.5 1.5 0 0 1-1.5 1.5h-2M5 14.5H3A1.5 1.5 0 0 1 1.5 13v-2M4.5 8h7"
+              stroke="currentColor"
+              strokeWidth="1.4"
+              strokeLinecap="round"
+            />
+          </svg>
+          Scan QR code
+        </button>
+      )}
     </form>
   );
 }
