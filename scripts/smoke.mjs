@@ -38,10 +38,10 @@ const claim = (code, keyHash) =>
   api(`/api/transfers/${code}/claim`, { method: 'POST', headers: keyHash ? { 'x-key-hash': keyHash } : {} });
 const cancel = (code, token) => api(`/api/transfers/${code}`, { method: 'DELETE', headers: { 'x-sender-token': token } });
 
-async function upload(path, token, bytes) {
+async function upload(path, token, bytes, type = 'application/octet-stream') {
   const res = await fetch(`${SUPABASE_URL}/storage/v1/object/upload/sign/transfers/${path}?token=${token}`, {
     method: 'PUT',
-    headers: { apikey: ANON_KEY, 'Content-Type': 'application/octet-stream' },
+    headers: { apikey: ANON_KEY, 'Content-Type': type },
     body: bytes,
   });
   return res.ok;
@@ -140,6 +140,29 @@ if (!SUPABASE_URL || !ANON_KEY) {
   } else {
     console.log('  - skipped the deletion check (needs SUPABASE_SERVICE_ROLE_KEY)');
   }
+}
+
+console.log('Video');
+{
+  const bytes = randomBytes(4096);
+  const { status, body } = await create({
+    kind: 'image',
+    items: [{ mime_type: 'video/mp4', size_bytes: bytes.length, file_name: 'clip.mp4' }],
+    expires_minutes: 1,
+  });
+  check(status === 201 && body?.uploads?.length === 1, 'accepts an MP4 in a media transfer', JSON.stringify(body));
+  const up = body?.uploads?.[0];
+  check(up && (await upload(up.path, up.token, bytes, 'video/mp4')), 'storage accepts the video upload');
+  const ready = await api(`/api/transfers/${body.code}/ready`, { method: 'POST', headers: { 'x-sender-token': body.sender_token } });
+  check(ready.status === 200, 'marks the video ready', JSON.stringify(ready.body));
+  const got = await claim(body.code);
+  const item = got.body?.items?.[0];
+  check(item?.mime_type === 'video/mp4' && item?.file_name === 'clip.mp4', 'receives it as video/mp4', JSON.stringify(got.body));
+  const down = item ? Buffer.from(await (await fetch(item.url)).arrayBuffer()) : null;
+  check(down?.equals(bytes), 'downloaded video matches what was sent');
+  if (got.body?.receipt) await api('/api/receipts', { method: 'POST', headers: { 'x-receipt': got.body.receipt } });
+  const bad = await create({ kind: 'image', items: [{ mime_type: 'video/x-msvideo', size_bytes: 10 }] });
+  check(bad.status === 400, 'refuses unsupported video types');
 }
 
 console.log('Cancel');

@@ -3,7 +3,7 @@ import { createAdminClient } from '@/lib/supabase/admin';
 import {
   EXPIRY_MINUTES,
   FILE_STORAGE_TYPE,
-  IMAGE_EXTENSIONS,
+  MEDIA_EXTENSIONS,
   MAX_CONTENT_LENGTH,
   MAX_ENCRYPTED_CONTENT_LENGTH,
   MAX_ITEMS,
@@ -13,7 +13,7 @@ import {
   cleanFileName,
   fileExtension,
   isAllowedFileName,
-  isAllowedImageType,
+  isAllowedMediaType,
   isExpiryOption,
 } from '@/lib/limits';
 import type { StoredItem } from '@/lib/transfer-types';
@@ -60,11 +60,11 @@ function parseItems(kind: 'image' | 'file', raw: unknown): StoredItem[] {
 
     if (kind === 'image') {
       const mime = item.mime_type;
-      if (typeof mime !== 'string' || !isAllowedImageType(mime)) {
-        throw new BadRequest('INVALID_IMAGE', 'Only PNG, JPEG, WebP, GIF and HEIC images are supported');
+      if (typeof mime !== 'string' || !isAllowedMediaType(mime)) {
+        throw new BadRequest('INVALID_IMAGE', 'Only PNG, JPEG, WebP, GIF and HEIC images and MP4, MOV, WebM and 3GP videos are supported');
       }
       const name = typeof item.file_name === 'string' ? cleanFileName(item.file_name) : '';
-      return { path: `${folder}/${i}.${IMAGE_EXTENSIONS[mime]}`, mime_type: mime, file_name: name || null, size_bytes: size };
+      return { path: `${folder}/${i}.${MEDIA_EXTENSIONS[mime]}`, mime_type: mime, file_name: name || null, size_bytes: size };
     }
 
     const name = typeof item.file_name === 'string' ? cleanFileName(item.file_name) : '';

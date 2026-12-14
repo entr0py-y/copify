@@ -21,7 +21,7 @@ export default function Home() {
       <main className="stage">
         <div className="intro rise" style={delay(80)}>
           <h1 className="headline">
-            Move text, images &amp; files
+            Move text, media &amp; files
             <br />
             <em>between devices.</em>
           </h1>

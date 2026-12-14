@@ -1,5 +1,14 @@
 import { describe, expect, it } from 'vitest';
-import { cleanFileName, fileExtension, formatBytes, isAllowedFileName, isExpiryOption } from '@/lib/limits';
+import {
+  MEDIA_EXTENSIONS,
+  cleanFileName,
+  fileExtension,
+  formatBytes,
+  isAllowedFileName,
+  isAllowedMediaType,
+  isExpiryOption,
+  isVideoType,
+} from '@/lib/limits';
 
 describe('file names', () => {
   it('reads extensions case-insensitively', () => {
@@ -40,5 +49,23 @@ describe('expiry options', () => {
   it('allows only 1, 10 and 60 minutes', () => {
     expect([1, 10, 60].every(isExpiryOption)).toBe(true);
     expect([0, 5, '10', null].some(isExpiryOption)).toBe(false);
+  });
+});
+
+describe('media types', () => {
+  it('accepts common phone videos alongside images', () => {
+    for (const t of ['video/mp4', 'video/quicktime', 'video/webm', 'video/3gpp', 'image/heic']) {
+      expect(isAllowedMediaType(t)).toBe(true);
+    }
+    expect(isAllowedMediaType('video/x-msvideo')).toBe(false);
+    expect(isAllowedMediaType('application/pdf')).toBe(false);
+  });
+
+  it('stores each type with a matching extension', () => {
+    expect(MEDIA_EXTENSIONS['video/quicktime']).toBe('mov');
+    expect(MEDIA_EXTENSIONS['video/mp4']).toBe('mp4');
+    expect(MEDIA_EXTENSIONS['image/jpeg']).toBe('jpg');
+    expect(isVideoType('video/webm')).toBe(true);
+    expect(isVideoType('image/png')).toBe(false);
   });
 });

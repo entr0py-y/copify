@@ -1,7 +1,7 @@
 'use client';
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
 import { toPngBlob } from '@/lib/image-prep';
-import { IMAGE_EXTENSIONS, isAllowedImageType } from '@/lib/limits';
+import { MEDIA_EXTENSIONS, isAllowedMediaType, isVideoType } from '@/lib/limits';
 import { CODE_LENGTHS } from '@/lib/code-generator';
 import { decryptBlob, decryptText, keyFromSecret, type E2EKey } from '@/lib/e2e';
 import type { ClaimResponse } from '@/lib/transfer-types';
@@ -239,15 +239,21 @@ export function ReceiveSection({ active = true, incoming }: { active?: boolean; 
 
         {result.kind === 'image' && files.length === 1 && (
           <>
-            {/* eslint-disable-next-line @next/next/no-img-element -- local blob URL */}
-            <img src={files[0].url} alt="Received image" className="result-image enter" />
+            {isVideoType(files[0].blob.type) ? (
+              <video src={files[0].url} controls playsInline className="result-image enter" aria-label="Received video" />
+            ) : (
+              // eslint-disable-next-line @next/next/no-img-element -- local blob URL
+              <img src={files[0].url} alt="Received image" className="result-image enter" />
+            )}
             <div className="btn-row">
               <a className="btn btn-primary" href={files[0].url} download={files[0].name}>
                 Download
               </a>
-              <button className="btn btn-ghost" onClick={() => copyImage(files[0].blob)}>
-                Copy
-              </button>
+              {!isVideoType(files[0].blob.type) && (
+                <button className="btn btn-ghost" onClick={() => copyImage(files[0].blob)}>
+                  Copy
+                </button>
+              )}
               {canShare(files) && (
                 <button className="btn btn-ghost" onClick={() => share(files)}>
                   Share
@@ -268,8 +274,15 @@ export function ReceiveSection({ active = true, incoming }: { active?: boolean; 
                 style={{ '--i': i } as CSSProperties}
                 aria-label={`Download ${f.name}`}
               >
-                {/* eslint-disable-next-line @next/next/no-img-element -- local blob URL */}
-                <img src={f.url} alt={f.name} />
+                {isVideoType(f.blob.type) ? (
+                  <>
+                    <video src={`${f.url}#t=0.1`} muted playsInline preload="metadata" aria-hidden />
+                    <span className="thumb-play" aria-hidden />
+                  </>
+                ) : (
+                  // eslint-disable-next-line @next/next/no-img-element -- local blob URL
+                  <img src={f.url} alt={f.name} />
+                )}
               </a>
             ))}
           </div>
@@ -377,6 +390,6 @@ export function ReceiveSection({ active = true, incoming }: { active?: boolean; 
 
 function nameFor(fileName: string | null, type: string, code: string, index: number): string {
   if (fileName) return fileName;
-  const ext = isAllowedImageType(type) ? IMAGE_EXTENSIONS[type] : 'bin';
+  const ext = isAllowedMediaType(type) ? MEDIA_EXTENSIONS[type] : 'bin';
   return `copify-${code}-${index + 1}.${ext}`;
 }

@@ -38,6 +38,12 @@ html {
   -webkit-text-size-adjust: 100%;
 }
 
+html,
+body {
+  /* No rubber-band bounce when everything already fits. */
+  overscroll-behavior-y: none;
+}
+
 body {
   min-height: 100vh; /* fallback for Safari < 15.4 */
   min-height: 100dvh;
@@ -418,7 +424,6 @@ button:disabled {
 }
 
 textarea.field {
-  min-height: 180px;
   resize: none;
   line-height: 1.55;
 }
@@ -585,16 +590,40 @@ textarea.field {
   max-height: 240px;
 }
 
-.thumb img {
+.thumb img,
+.thumb video {
   width: 100%;
   height: 100%;
   display: block;
   object-fit: cover;
 }
 
-.thumbs--one .thumb img {
+.thumbs--one .thumb img,
+.thumbs--one .thumb video {
   max-height: 240px;
   object-fit: contain;
+}
+
+/* Small play mark on video thumbnails. */
+.thumb-play {
+  position: absolute;
+  left: 8px;
+  bottom: 8px;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: rgba(22, 21, 20, 0.72);
+  pointer-events: none;
+}
+
+.thumb-play::after {
+  content: '';
+  position: absolute;
+  left: 8.5px;
+  top: 6.5px;
+  border-style: solid;
+  border-width: 4.5px 0 4.5px 7px;
+  border-color: transparent transparent transparent var(--paper);
 }
 
 .thumb-remove {
@@ -746,6 +775,10 @@ textarea.field {
 }
 
 .qr {
+  /* Full size when there's room, smaller on short screens. */
+  width: min(var(--qr), max(96px, calc(100vh - 450px)));
+  width: min(var(--qr), max(96px, calc(100dvh - 450px)));
+  aspect-ratio: 1;
   padding: 10px;
   box-sizing: content-box;
   background: var(--white);
@@ -897,6 +930,26 @@ textarea.field {
   animation-delay: calc(var(--i) * 70ms);
 }
 
+.code-view {
+  gap: 18px;
+  padding-top: 8px;
+}
+
+@media (max-height: 760px) {
+  .card .code-view {
+    gap: 10px;
+    padding-top: 0;
+  }
+  .code-how {
+    display: none;
+  }
+  .code-char {
+    width: 50px;
+    height: 58px;
+    font-size: 28px;
+  }
+}
+
 @media (max-width: 380px) {
   .code-char {
     width: 48px;
@@ -1018,6 +1071,173 @@ textarea.field {
   }
   to {
     transform: translateX(250%);
+  }
+}
+
+
+/* ── Fit on one screen ─────────────────────────────────────
+   The page is exactly one screen tall: no scrolling. The card's
+   columns are flex all the way down, so when height runs short the
+   text box or empty drop zone gives way first (down to a minimum).
+   Only very short screens fall back to scrolling. */
+
+.shell {
+  height: 100vh; /* fallback for Safari < 15.4 */
+  height: 100dvh;
+}
+
+.stage {
+  min-height: 0;
+  justify-content: flex-start;
+}
+
+/* Auto margins centre the content but, unlike justify-content, never push it off the top. */
+.intro {
+  margin-top: auto;
+}
+
+.stage > .card {
+  margin-bottom: auto;
+}
+
+.card,
+.pane,
+.pane > *,
+.pane > * > .stack {
+  display: flex;
+  flex-direction: column;
+  flex: 0 1 auto;
+  min-height: 0;
+}
+
+.pane > *,
+.pane > * > .stack {
+  flex-grow: 1;
+}
+
+/* Rarely needed (say, ten received thumbnails on a phone): the card
+   scrolls inside itself rather than pushing the page past the screen. */
+.stage > .card {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
+}
+
+.stage > .card::-webkit-scrollbar {
+  display: none;
+}
+
+textarea.field {
+  flex: 0 1 180px;
+  min-height: 92px;
+}
+
+.dropzone {
+  flex: 0 1 180px;
+  min-height: 116px;
+}
+
+.dropzone--filled {
+  flex: none;
+}
+
+.dropzone-empty {
+  min-height: 0;
+  flex: 1;
+}
+
+@media (max-width: 420px) {
+  .shell {
+    padding: 0 16px;
+  }
+  .card {
+    padding: 12px 14px 18px;
+    border-radius: 20px;
+  }
+  .options {
+    gap: 8px 12px;
+  }
+  .option {
+    gap: 8px;
+  }
+  .options .seg--sm .seg-option {
+    padding: 0 8px;
+  }
+}
+
+@media (max-height: 960px) {
+  .topbar {
+    padding: 14px 0;
+  }
+  .stage {
+    gap: 20px;
+    padding: 4px 0 8px;
+  }
+  .headline {
+    font-size: clamp(30px, 5.4vh, 46px);
+  }
+  .lede {
+    margin-top: 8px;
+  }
+  .pane {
+    padding-top: 16px;
+  }
+  .card .stack {
+    gap: 12px;
+  }
+  .thumbs--one .thumb,
+  .thumbs--one .thumb img,
+  .thumbs--one .thumb video {
+    max-height: clamp(88px, calc(100vh - 560px), 240px);
+    max-height: clamp(88px, calc(100dvh - 560px), 240px);
+  }
+  .dropzone .thumbs:not(.thumbs--one) {
+    grid-template-columns: repeat(5, 1fr);
+    gap: 6px;
+  }
+  .result-image {
+    max-height: clamp(140px, calc(100vh - 400px), 360px);
+    max-height: clamp(140px, calc(100dvh - 400px), 360px);
+  }
+  .foot {
+    padding: 6px 0 14px;
+  }
+}
+
+@media (max-height: 680px) {
+  .stage {
+    gap: 14px;
+    padding: 0 0 4px;
+  }
+  .headline {
+    font-size: 27px;
+  }
+  .lede,
+  .foot {
+    display: none;
+  }
+  .shell {
+    padding-bottom: 12px;
+  }
+  .seg-option {
+    height: 36px;
+  }
+  .dropzone {
+    min-height: 100px;
+  }
+  .dropzone-icon {
+    width: 32px;
+    height: 32px;
+    margin-bottom: 2px;
+  }
+}
+
+/* Too short to fit everything: let the page scroll instead. */
+@media (max-height: 500px) {
+  .shell {
+    height: auto;
+    min-height: 100vh;
+    min-height: 100dvh;
   }
 }
 

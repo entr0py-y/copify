@@ -1,7 +1,7 @@
 {
   "name": "Copify",
   "short_name": "Copify",
-  "description": "Move text, images and files between devices instantly. No accounts, no login.",
+  "description": "Move text, photos, videos and files between devices instantly. No accounts, no login.",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#f4f0e8",
@@ -34,6 +34,7 @@
           "name": "files",
           "accept": [
             "image/*",
+            "video/*",
             ".pdf",
             ".stl",
             ".obj",

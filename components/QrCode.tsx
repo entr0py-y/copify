@@ -1,5 +1,5 @@
 'use client';
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type CSSProperties } from 'react';
 import QRCode from 'qrcode';
 
 /** A QR code for `value`, drawn as SVG in the page's ink colour. */
@@ -26,7 +26,7 @@ export function QrCode({ value, size = 148 }: { value: string; size?: number }) 
       className="qr"
       role="img"
       aria-label="QR code for the receive link"
-      style={{ width: size, height: size }}
+      style={{ '--qr': `${size}px` } as CSSProperties}
       // The SVG is generated locally from our own link, not from user HTML.
       dangerouslySetInnerHTML={{ __html: svg }}
     />

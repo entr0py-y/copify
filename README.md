@@ -1,8 +1,8 @@
 # Copify
 
-Move text, images and small files (PDF, STL, …) between devices with a short code. No accounts.
+Move text, photos, videos and small files (PDF, STL, …) between devices with a short code. No accounts.
 
-- The sender pastes text, or picks up to 10 images or files (50 MB in total), and gets a code,
+- The sender pastes text, or picks up to 10 photos, videos or files (50 MB in total), and gets a code,
   a QR code and a link.
 - The receiver types the code, scans the QR code or opens the link on another device.
   A full code is received as soon as it's typed.
@@ -26,8 +26,8 @@ Built with Next.js (App Router) and Supabase (Postgres and Storage).
 | Step | What happens |
 | --- | --- |
 | Send text | `POST /api/transfers` stores the text (or its ciphertext) and returns a code and a secret sender token. |
-| Send images or files | The same call returns one signed upload link per item. The browser uploads straight to Supabase Storage, then calls `POST /api/transfers/<code>/ready`, which checks every file arrived. |
-| Receive | `POST /api/transfers/<code>/claim` claims the transfer in one database step (`claim_transfer`), so it succeeds once. Text comes back as JSON; images and files come back as short-lived download links (3 minutes). For encrypted transfers the request must carry the key's hash (`x-key-hash`). |
+| Send media or files | The same call returns one signed upload link per item. The browser uploads straight to Supabase Storage, then calls `POST /api/transfers/<code>/ready`, which checks every file arrived. |
+| Receive | `POST /api/transfers/<code>/claim` claims the transfer in one database step (`claim_transfer`), so it succeeds once. Text comes back as JSON; media and files come back as short-lived download links (3 minutes). For encrypted transfers the request must carry the key's hash (`x-key-hash`). |
 | Receipt | After downloading, the receiver calls `POST /api/receipts` and the files are deleted from storage at once. Without a receipt they are deleted once the links expire. Supabase's CDN may keep serving a download link it has already cached until that link expires (3 minutes at most); the link carries a secret token only the receiver has. |
 | Sender status | The sender's screen polls `GET /api/transfers/<code>/status` with its sender token. |
 | Cancel | `DELETE /api/transfers/<code>` with the sender token removes the transfer and its files. |
@@ -46,6 +46,7 @@ database (`rate_counters`), so they survive restarts.
    3. [`migration-003-files.sql`](./supabase/migration-003-files.sql): small-file transfers (allowed types: `FILE_EXTENSIONS` in [`lib/limits.ts`](./lib/limits.ts))
    4. [`migration-004-50mb.sql`](./supabase/migration-004-50mb.sql): 50 MB upload limit (`MAX_UPLOAD_MB`)
    5. [`migration-005-items-e2e-limits.sql`](./supabase/migration-005-items-e2e-limits.sql): several items per code, encryption, receipts, database-backed rate limits
+   6. [`migration-006-videos.sql`](./supabase/migration-006-videos.sql): lets the bucket take MP4, MOV, WebM and 3GP videos (`ALLOWED_VIDEO_TYPES`)
 2. **Environment.** Copy `.env.example` to `.env.local` and fill in the values from
    Supabase → Project Settings → API. `SUPABASE_SERVICE_ROLE_KEY` is secret: server only.
    Optionally set `ALERT_WEBHOOK_URL` to a Slack or Discord incoming webhook to be told about

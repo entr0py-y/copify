@@ -18,7 +18,7 @@ import {
   isAllowedImageType,
   type ExpiryMinutes,
 } from '@/lib/limits';
-import { imageFromDataTransfer, prepareImage } from '@/lib/image-prep';
+import { detectType, isMediaFile, mediaFromDataTransfer, prepareImage } from '@/lib/image-prep';
 import { createKey, e2eAvailable, encryptBlob, encryptText, type E2EKey } from '@/lib/e2e';
 import type { CreateRequest, CreateResponse } from '@/lib/transfer-types';
 import { useSecondsLeft, useTransferStatus } from '@/hooks/useTransferStatus';
@@ -30,7 +30,7 @@ type TransferMode = 'text' | 'image' | 'file';
 
 const MODES = [
   { value: 'text', label: 'Text' },
-  { value: 'image', label: 'Image' },
+  { value: 'image', label: 'Media' },
   { value: 'file', label: 'File' },
 ] as const;
 
@@ -53,6 +53,7 @@ type Transfer = {
   count: number;
   totalSeconds: number;
   secret: string | null; // encryption key for the link, if encrypted
+  noun: string; // what was sent, for messages: "text", "2 videos"…
 };
 
 type Prepared = { blob: Blob; type: string; name: string };
@@ -94,7 +95,7 @@ export function SendSection({ shared }: { shared?: SharedPayload | null }) {
     if (phase !== 'idle' && phase !== 'error') return;
     const onPaste = (e: ClipboardEvent) => {
       if (!rootRef.current || rootRef.current.offsetParent === null) return;
-      const files = imagesFrom(e.clipboardData);
+      const files = mediaFromDataTransfer(e.clipboardData);
       if (files.length === 0) return;
       e.preventDefault();
       addImages(files);
@@ -108,8 +109,8 @@ export function SendSection({ shared }: { shared?: SharedPayload | null }) {
   useEffect(() => {
     if (!shared) return;
     if (shared.files?.length) {
-      const allImages = shared.files.every((f) => f.type.startsWith('image/'));
-      if (allImages) addImages(shared.files, true);
+      const allMedia = shared.files.every(isMediaFile);
+      if (allMedia) addImages(shared.files, true);
       else addDocs(shared.files, true);
     } else if (shared.text) {
       setMode('text');
@@ -128,7 +129,7 @@ export function SendSection({ shared }: { shared?: SharedPayload | null }) {
     setImages(next.slice(0, MAX_ITEMS));
     setMode('image');
     clearError();
-    if (next.length > MAX_ITEMS) setErrorMsg(`Up to ${MAX_ITEMS} images at a time: the rest were left out.`);
+    if (next.length > MAX_ITEMS) setErrorMsg(`Up to ${MAX_ITEMS} photos or videos at a time: the rest were left out.`);
   };
 
   const addDocs = (files: File[], replace = false) => {
@@ -209,6 +210,7 @@ export function SendSection({ shared }: { shared?: SharedPayload | null }) {
         count: mode === 'text' ? 1 : blobs.length,
         totalSeconds: Math.max(1, Math.round((new Date(data.expires_at).getTime() - Date.now()) / 1000)),
         secret: key?.secret ?? null,
+        noun: nounFor(mode, prepared.map((p) => p.type)),
       };
       setTransfer(created);
       setPhase('shown');
@@ -310,7 +312,7 @@ export function SendSection({ shared }: { shared?: SharedPayload | null }) {
   };
 
   const sentKind = transfer?.kind ?? mode;
-  const noun = nounFor(sentKind, transfer?.count ?? 1);
+  const noun = transfer?.noun ?? 'text';
   const expired = status === 'expired' || secondsLeft === 0;
   const uploading = status === 'uploading' || (sentKind !== 'text' && status === null);
   const view: 'compose' | 'code' | 'consumed' | 'expired' =
@@ -351,20 +353,28 @@ export function SendSection({ shared }: { shared?: SharedPayload | null }) {
           {mode === 'image' && (
             <div
               key="image"
-              className={`dropzone enter${isDragging ? ' dropzone--active' : ''}`}
-              {...dropHandlers(addImages, imagesFrom)}
+              className={`dropzone enter${images.length ? ' dropzone--filled' : ''}${isDragging ? ' dropzone--active' : ''}`}
+              {...dropHandlers(addImages, mediaFromDataTransfer)}
             >
               {images.length > 0 ? (
                 <>
                   <div className={`thumbs${images.length === 1 ? ' thumbs--one' : ''}`}>
                     {previews.map((url, i) => (
                       <div className="thumb enter" key={url} style={{ '--i': i } as CSSProperties}>
-                        {/* eslint-disable-next-line @next/next/no-img-element -- local blob preview */}
-                        <img src={url} alt={images[i]?.name ?? 'Selected image'} />
+                        {images[i] && isVideo(images[i]) ? (
+                          <>
+                            {/* #t nudges iOS Safari into drawing the first frame */}
+                            <video src={`${url}#t=0.1`} muted playsInline preload="metadata" aria-label={images[i].name} />
+                            <span className="thumb-play" aria-hidden />
+                          </>
+                        ) : (
+                          // eslint-disable-next-line @next/next/no-img-element -- local blob preview
+                          <img src={url} alt={images[i]?.name ?? 'Selected image'} />
+                        )}
                         <button
                           type="button"
                           className="thumb-remove"
-                          aria-label={`Remove ${images[i]?.name ?? 'image'}`}
+                          aria-label={`Remove ${images[i]?.name ?? 'item'}`}
                           onClick={() => setImages(images.filter((_, j) => j !== i))}
                         >
                           ×
@@ -385,7 +395,7 @@ export function SendSection({ shared }: { shared?: SharedPayload | null }) {
                 </>
               ) : (
                 <EmptyDrop
-                  title="Choose images"
+                  title="Choose photos or videos"
                   sub={`or drop or paste them here · up to ${MAX_ITEMS}, ${MAX_UPLOAD_LABEL} total`}
                   onClick={() => imageInputRef.current?.click()}
                 />
@@ -393,7 +403,7 @@ export function SendSection({ shared }: { shared?: SharedPayload | null }) {
               <input
                 ref={imageInputRef}
                 type="file"
-                accept="image/*"
+                accept="image/*,video/*"
                 multiple
                 hidden
                 onChange={(e) => {
@@ -408,7 +418,7 @@ export function SendSection({ shared }: { shared?: SharedPayload | null }) {
           {mode === 'file' && (
             <div
               key="file"
-              className={`dropzone enter${isDragging ? ' dropzone--active' : ''}`}
+              className={`dropzone enter${docs.length ? ' dropzone--filled' : ''}${isDragging ? ' dropzone--active' : ''}`}
               {...dropHandlers(addDocs, (data) => Array.from(data.files))}
             >
               {docs.length > 0 ? (
@@ -501,7 +511,7 @@ export function SendSection({ shared }: { shared?: SharedPayload | null }) {
       )}
 
       {view === 'code' && transfer && (
-        <div className="stack center enter" key="code" style={{ gap: 18, paddingTop: 8 }}>
+        <div className="stack center enter code-view" key="code">
           <p className="eyebrow">{transfer.secret ? 'Encrypted · scan or open the link' : 'Your code'}</p>
 
           <div className="code" aria-live="polite" aria-label={`Code ${transfer.code.split('').join(' ')}`}>
@@ -519,7 +529,7 @@ export function SendSection({ shared }: { shared?: SharedPayload | null }) {
             </button>
           </div>
 
-          <p className="hint">
+          <p className="hint code-how">
             {transfer.secret
               ? 'Scan the QR code or open the link on your other device.'
               : 'Type the code, scan the QR code, or open the link on your other device.'}
@@ -583,12 +593,8 @@ export function SendSection({ shared }: { shared?: SharedPayload | null }) {
   );
 }
 
-function imagesFrom(data: DataTransfer | null): File[] {
-  if (!data) return [];
-  const files = Array.from(data.files).filter((f) => f.type.startsWith('image/'));
-  if (files.length) return files;
-  const one = imageFromDataTransfer(data);
-  return one ? [one] : [];
+function isVideo(file: File): boolean {
+  return detectType(file).startsWith('video/');
 }
 
 /** Gives a resized or converted image the extension that matches its new type. */
@@ -601,10 +607,15 @@ function renameFor(name: string, type: string): string {
   return `${base || 'image'}.${ext}`;
 }
 
-function nounFor(kind: TransferMode, count: number): string {
+/** "text", "image", "3 videos", "2 items"… from the kind and the item types sent. */
+function nounFor(kind: TransferMode, types: string[]): string {
   if (kind === 'text') return 'text';
-  if (count > 1) return `${count} ${kind}s`;
-  return kind;
+  let word: string = kind;
+  if (kind === 'image') {
+    const videos = types.filter((t) => t.startsWith('video/')).length;
+    word = videos === 0 ? 'image' : videos === types.length ? 'video' : 'item';
+  }
+  return types.length > 1 ? `${types.length} ${word}s` : word;
 }
 
 function EmptyDrop({ title, sub, onClick }: { title: string; sub: string; onClick: () => void }) {
