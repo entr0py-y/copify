@@ -30,6 +30,9 @@ export function rateLimit(key: string, limit: number, windowMs: number) {
   return { ok: true, retryAfterSeconds: 0 };
 }
 
+// Proxies in front of the app may pass along client-supplied forwarding
+// headers, so this IP can be faked. Don't rely on it alone for security:
+// see guess-guard.ts for the IP-independent protection against guessing.
 export function clientIp(request: Request): string {
   return (
     request.headers.get('true-client-ip') ??

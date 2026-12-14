@@ -4,6 +4,7 @@ import { isValidCodeFormat } from '@/lib/code-generator';
 import { STORAGE_BUCKET } from '@/lib/limits';
 import { clientIp, rateLimit } from '@/lib/server/rate-limit';
 import { errorResponse, tooManyRequests } from '@/lib/server/responses';
+import { recordMissedClaim } from '@/lib/server/guess-guard';
 
 // 30 attempts per 10 minutes per IP. With ~24 million possible codes this
 // makes guessing someone else's code impractical.
@@ -25,6 +26,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ cod
 
   const code = (await params).code.toUpperCase();
   if (!isValidCodeFormat(code)) {
+    recordMissedClaim();
     return errorResponse(
       400,
       'INVALID_CODE',
@@ -57,7 +59,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ cod
     after(async () => {
       const { error: removeError } = await supabase.storage.from(STORAGE_BUCKET).remove([path]);
       if (removeError) console.error('Failed to delete image', path, removeError);
-      await supabase.from('transfers').update({ storage_path: null }).eq('code', code);
+      await supabase.from('transfers').update({ storage_path: null }).eq('storage_path', path);
     });
 
     const { data: file, error: downloadError } = await supabase.storage.from(STORAGE_BUCKET).download(path);
@@ -87,7 +89,10 @@ async function explainUnclaimable(code: string) {
     .eq('code', code)
     .maybeSingle();
 
-  if (!transfer) return errorResponse(404, 'NOT_FOUND', 'Code not found');
+  if (!transfer) {
+    recordMissedClaim();
+    return errorResponse(404, 'NOT_FOUND', 'Code not found');
+  }
   if (transfer.consumed_at) return errorResponse(410, 'CONSUMED', 'This code has already been used');
   if (new Date(transfer.expires_at) < new Date()) return errorResponse(410, 'EXPIRED', 'This code has expired');
   if (!transfer.ready) {

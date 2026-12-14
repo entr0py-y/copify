@@ -2,6 +2,9 @@
 import { useEffect, useRef, useState } from 'react';
 import { toPngBlob } from '@/lib/image-prep';
 import { IMAGE_EXTENSIONS, isAllowedImageType } from '@/lib/limits';
+import { CODE_LENGTHS } from '@/lib/code-generator';
+
+const isCompleteLength = (code: string) => (CODE_LENGTHS as readonly number[]).includes(code.length);
 
 type Result =
   | { kind: 'text'; text: string }
@@ -32,7 +35,7 @@ export function ReceiveSection({ minimalMobile = false }: { minimalMobile?: bool
 
   const handleRetrieve = async (e?: React.FormEvent) => {
     e?.preventDefault();
-    if (code.length !== 5) return;
+    if (!isCompleteLength(code)) return;
     setStatus('loading');
     setErrorMsg('');
     setNotice('');
@@ -136,7 +139,7 @@ export function ReceiveSection({ minimalMobile = false }: { minimalMobile?: bool
               htmlFor={minimalMobile ? 'code-input-mobile' : 'code-input'}
               style={{ fontSize: '0.72rem', letterSpacing: '0.06em', color: 'var(--accent-dim)', textAlign: 'center' }}
             >
-              Enter the 5-character code from your other device
+              Enter the code from your other device
             </label>
 
             <input
@@ -145,7 +148,7 @@ export function ReceiveSection({ minimalMobile = false }: { minimalMobile?: bool
               type="text"
               value={code}
               onChange={handleCodeChange}
-              placeholder="· · · · ·"
+              placeholder="· · ·"
               disabled={status === 'loading'}
               autoComplete="off"
               autoCapitalize="characters"
@@ -161,7 +164,7 @@ export function ReceiveSection({ minimalMobile = false }: { minimalMobile?: bool
             </p>
           )}
 
-          <button type="submit" className="btn-secondary" disabled={code.length !== 5 || status === 'loading'}>
+          <button type="submit" className="btn-secondary" disabled={!isCompleteLength(code) || status === 'loading'}>
             {status === 'loading' ? <span className="spinner" /> : 'Retrieve'}
           </button>
         </form>

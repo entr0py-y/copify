@@ -1,6 +1,5 @@
 import { after, NextResponse } from 'next/server';
 import { createAdminClient } from '@/lib/supabase/admin';
-import { generateCode } from '@/lib/code-generator';
 import {
   EXPIRY_MINUTES,
   IMAGE_EXTENSIONS,
@@ -13,6 +12,7 @@ import { clientIp, rateLimit } from '@/lib/server/rate-limit';
 import { generateSenderToken, hashSenderToken } from '@/lib/server/sender-token';
 import { errorResponse, tooManyRequests } from '@/lib/server/responses';
 import { cleanupExpiredTransfers } from '@/lib/server/cleanup';
+import { candidateCodes, releaseStaleCode } from '@/lib/server/pick-code';
 
 const CREATE_LIMIT = 30; // per IP per window
 const CREATE_WINDOW_MS = 10 * 60 * 1000;
@@ -73,8 +73,8 @@ export async function POST(request: Request) {
     const senderToken = generateSenderToken();
     const expires_at = new Date(Date.now() + EXPIRY_MINUTES * 60 * 1000).toISOString();
 
-    for (let attempt = 0; attempt < 5; attempt++) {
-      const code = generateCode();
+    for (const code of await candidateCodes(supabase)) {
+      if (code.length < 5) await releaseStaleCode(supabase, code);
       const { error } = await supabase.from('transfers').insert({
         ...insert,
         code,

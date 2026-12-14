@@ -19,9 +19,10 @@ export async function POST(request: Request, { params }: { params: Promise<{ cod
     const { data: transfer, error } = await supabase
       .from('transfers')
       .select('id, kind, ready, storage_path, mime_type, expires_at')
-      .eq('code', code)
       .eq('sender_token_hash', hashSenderToken(token))
       .maybeSingle();
+    // Looked up by token alone: a used short code's row may have been renamed
+    // to free the code for someone else.
     if (error) throw error;
 
     if (!transfer || transfer.kind !== 'image' || !transfer.storage_path) {

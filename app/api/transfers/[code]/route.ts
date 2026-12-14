@@ -18,9 +18,10 @@ export async function DELETE(request: Request, { params }: { params: Promise<{ c
     const { data: deleted, error } = await supabase
       .from('transfers')
       .delete()
-      .eq('code', code)
       .eq('sender_token_hash', hashSenderToken(token))
       .select('storage_path');
+    // Looked up by token alone: a used short code's row may have been renamed
+    // to free the code for someone else.
     if (error) throw error;
 
     const paths = (deleted ?? []).map((r) => r.storage_path).filter((p): p is string => Boolean(p));

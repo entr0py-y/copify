@@ -1,9 +1,12 @@
 # Copify
 
-Move text and images between devices with a 5-character code. No accounts.
+Move text and images between devices with a short code. No accounts.
 
 - The sender pastes text or picks an image and gets a code.
 - The receiver types the code on another device and gets the text or image.
+- Codes get longer with traffic: an easy repeated code like `AAA` or `777`
+  while fewer than 26 transfers are active, a random 3-character code up to
+  999, and a random 5-character code above that.
 - A code works once and expires after 10 minutes. Images are deleted from
   storage as soon as they are received, and expired transfers are cleaned up.
 

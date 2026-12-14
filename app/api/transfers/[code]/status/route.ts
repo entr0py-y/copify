@@ -19,9 +19,10 @@ export async function GET(request: Request, { params }: { params: Promise<{ code
     const { data: transfer, error } = await createAdminClient()
       .from('transfers')
       .select('ready, consumed_at, expires_at')
-      .eq('code', code)
       .eq('sender_token_hash', hashSenderToken(token))
       .maybeSingle();
+    // Looked up by token alone: a used short code's row may have been renamed
+    // to free the code for someone else.
     if (error) throw error;
 
     let status: TransferStatus;
