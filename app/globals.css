@@ -170,6 +170,110 @@ button:disabled {
   color: var(--faint);
 }
 
+/* ── Background art ───────────────────────────────────── */
+
+.backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.bd {
+  position: absolute;
+  display: block;
+  animation: fade 1.2s var(--ease) both;
+}
+
+.bd-sun {
+  width: 520px;
+  top: -220px;
+  left: -180px;
+  animation: fade 1.2s var(--ease) both, drift 28s ease-in-out infinite alternate;
+}
+
+.bd-rings {
+  width: 460px;
+  right: -160px;
+  bottom: -170px;
+  animation: fade 1.2s var(--ease) both, drift 34s ease-in-out infinite alternate-reverse;
+}
+
+.bd-half {
+  width: 130px;
+  right: 0;
+  top: 34%;
+  opacity: 0.7;
+}
+
+.bd-dots {
+  width: 120px;
+  left: 48px;
+  bottom: 64px;
+}
+
+.bd-line {
+  width: 600px;
+  left: -60px;
+  bottom: -40px;
+  opacity: 0.6;
+}
+
+.bd-ink {
+  width: 7px;
+  height: 7px;
+  top: 22%;
+  right: 18%;
+  background: var(--ink);
+  border-radius: 50%;
+  animation: fade 1.2s 0.4s var(--ease) both, float 9s ease-in-out infinite alternate;
+}
+
+@media (max-width: 640px) {
+  .bd-sun {
+    width: 320px;
+    top: -170px;
+    left: -150px;
+  }
+  .bd-rings {
+    width: 300px;
+    right: -150px;
+    bottom: -140px;
+  }
+  .bd-half {
+    width: 70px;
+    top: 52%;
+    opacity: 0.5;
+  }
+  .bd-dots,
+  .bd-line {
+    display: none;
+  }
+  .bd-ink {
+    top: 14%;
+    right: 10%;
+  }
+}
+
+@keyframes fade {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes drift {
+  to {
+    transform: translate(40px, 30px);
+  }
+}
+
+@keyframes float {
+  to {
+    transform: translateY(-14px);
+  }
+}
+
 /* ── Layout helpers ───────────────────────────────────── */
 
 .stack {

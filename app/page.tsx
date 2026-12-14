@@ -1,5 +1,6 @@
 import type { CSSProperties } from 'react';
 import { HomeClient } from '@/components/HomeClient';
+import { Backdrop } from '@/components/Backdrop';
 
 export const dynamic = 'force-dynamic';
 
@@ -8,6 +9,7 @@ const delay = (ms: number) => ({ '--d': `${ms}ms` }) as CSSProperties;
 export default function Home() {
   return (
     <div className="shell">
+      <Backdrop />
       <header className="topbar rise">
         <span className="wordmark">copify</span>
         <span className="topbar-note">No account needed</span>
