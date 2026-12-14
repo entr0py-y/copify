@@ -100,15 +100,16 @@ button:disabled {
 }
 
 .wordmark {
-  font-family: var(--font-sans);
-  font-size: 20px;
-  font-weight: 600;
+  font-family: var(--font-serif);
+  font-size: 28px;
   line-height: 1;
-  letter-spacing: -0.04em;
+  letter-spacing: -0.01em;
 }
 
 .topbar-note {
-  font-size: 12px;
+  font-family: var(--font-serif);
+  font-size: 18px;
+  line-height: 1;
   color: var(--muted);
 }
 
