@@ -208,7 +208,7 @@ export function ReceiveSection({ active = true }: { active?: boolean }) {
           type="text"
           value={code}
           onChange={handleCodeChange}
-          placeholder="AAA"
+          placeholder="···"
           disabled={status === 'loading'}
           autoComplete="off"
           autoCapitalize="characters"
