@@ -1,6 +1,6 @@
 'use client';
 import { useEffect, useRef, useState, type CSSProperties } from 'react';
-import { createClient } from '@/lib/supabase/client';
+import { uploadToSignedUrl } from '@/lib/upload';
 import {
   E2E_OVERHEAD_BYTES,
   EXPIRY_MINUTES,
@@ -11,7 +11,6 @@ import {
   MAX_TOTAL_BYTES,
   MAX_UPLOAD_LABEL,
   partSizes,
-  STORAGE_BUCKET,
   fileExtension,
   formatBytes,
   isAllowedImageType,
@@ -74,7 +73,9 @@ export function SendSection({ shared }: { shared?: SharedPayload | null }) {
   const [transfer, setTransfer] = useState<Transfer | null>(null);
   const [uploaded, setUploaded] = useState(0);
   // Set while files upload, before the code is shown.
-  const [uploadInfo, setUploadInfo] = useState<{ parts: number; count: number } | null>(null);
+  const [uploadInfo, setUploadInfo] = useState<{ parts: number; count: number; bytes: number } | null>(null);
+  const [sentBytes, setSentBytes] = useState(0);
+  const abortersRef = useRef(new Set<() => void>());
   const pendingRef = useRef<{ code: string; token: string } | null>(null);
   const cancelledRef = useRef(false);
   const [errorMsg, setErrorMsg] = useState('');
@@ -235,7 +236,12 @@ export function SendSection({ shared }: { shared?: SharedPayload | null }) {
       if (data.uploads) {
         pendingRef.current = { code: data.code, token: data.sender_token };
         cancelledRef.current = false;
-        setUploadInfo({ parts: parts.length, count: prepared.length });
+        setSentBytes(0);
+        setUploadInfo({
+          parts: parts.length,
+          count: prepared.length,
+          bytes: parts.reduce((sum, p) => sum + p.blob.size + (key ? E2E_OVERHEAD_BYTES : 0), 0),
+        });
         try {
           created.expires_at = await uploadAll(created, data.uploads, parts, key);
         } catch (err) {
@@ -266,6 +272,8 @@ export function SendSection({ shared }: { shared?: SharedPayload | null }) {
   /** Stops an upload in progress. The chosen files stay, ready to try again. */
   const cancelUpload = () => {
     cancelledRef.current = true;
+    abortersRef.current.forEach((abort) => abort());
+    abortersRef.current.clear();
     if (pendingRef.current) withdraw(pendingRef.current.code, pendingRef.current.token);
     pendingRef.current = null;
     setUploadInfo(null);
@@ -278,17 +286,30 @@ export function SendSection({ shared }: { shared?: SharedPayload | null }) {
     parts: Part[],
     key: E2EKey | null
   ): Promise<string> => {
-    const storage = createClient().storage.from(STORAGE_BUCKET);
+    // Bytes sent so far, per part, for the progress bar.
+    const sent = new Array<number>(targets.length).fill(0);
+    let frame = 0;
+    const report = () => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => setSentBytes(sent.reduce((a, b) => a + b, 0)));
+    };
     let next = 0;
     const worker = async () => {
       while (next < targets.length) {
         if (cancelledRef.current) throw new Error('Cancelled');
         const i = next++;
         const body = key ? await encryptBlob(key.key, parts[i].blob) : parts[i].blob;
-        const { error } = await storage.uploadToSignedUrl(targets[i].path, targets[i].token, body, {
-          contentType: parts[i].type,
+        if (cancelledRef.current) throw new Error('Cancelled');
+        const upload = uploadToSignedUrl(targets[i].path, targets[i].token, body, parts[i].type, (bytes) => {
+          sent[i] = bytes;
+          report();
         });
-        if (error) throw new Error('Upload failed. Check your connection and try again.');
+        abortersRef.current.add(upload.abort);
+        try {
+          await upload.done;
+        } finally {
+          abortersRef.current.delete(upload.abort);
+        }
         setUploaded((n) => n + 1);
       }
     };
@@ -551,11 +572,9 @@ export function SendSection({ shared }: { shared?: SharedPayload | null }) {
           <button className="btn btn-primary" onClick={handleGenerate} disabled={!canSend || phase === 'creating'}>
             {uploadInfo ? (
               <span className="enter" key="uploading">
-                {uploadInfo.parts > uploadInfo.count
-                  ? `Uploading… ${Math.floor((uploaded / uploadInfo.parts) * 100)}%`
-                  : uploadInfo.count > 1
-                    ? `Uploading ${Math.min(uploaded + 1, uploadInfo.count)} of ${uploadInfo.count}…`
-                    : 'Uploading…'}
+                {sentBytes >= uploadInfo.bytes
+                  ? 'Finishing…'
+                  : `Uploading… ${Math.floor((sentBytes / uploadInfo.bytes) * 100)}%`}
               </span>
             ) : phase === 'creating' ? (
               <span className="spinner" aria-label="Creating code" />
@@ -564,12 +583,24 @@ export function SendSection({ shared }: { shared?: SharedPayload | null }) {
             )}
           </button>
           {uploadInfo && (
-            <p className="hint enter" style={{ textAlign: 'center', marginTop: -4 }}>
-              Your code appears once the upload finishes ·{' '}
-              <button type="button" className="link" onClick={cancelUpload}>
-                Cancel
-              </button>
-            </p>
+            <div className="upload-progress enter">
+              <div
+                className="upload-track"
+                role="progressbar"
+                aria-label="Upload progress"
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={Math.floor((sentBytes / uploadInfo.bytes) * 100)}
+              >
+                <div className="upload-bar" style={{ transform: `scaleX(${Math.min(1, sentBytes / uploadInfo.bytes)})` }} />
+              </div>
+              <p className="hint">
+                {formatBytes(Math.min(sentBytes, uploadInfo.bytes))} of {formatBytes(uploadInfo.bytes)} ·{' '}
+                <button type="button" className="link" onClick={cancelUpload}>
+                  Cancel
+                </button>
+              </p>
+            </div>
           )}
         </div>
       )}
