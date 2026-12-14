@@ -1,10 +1,26 @@
 'use client';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import { createClient } from '@/lib/supabase/client';
-import { STORAGE_BUCKET } from '@/lib/limits';
+import {
+  EXPIRY_MINUTES,
+  FILE_ACCEPT,
+  FILE_STORAGE_TYPE,
+  MAX_FILE_BYTES,
+  STORAGE_BUCKET,
+  formatBytes,
+  isAllowedFileName,
+} from '@/lib/limits';
 import { imageFromDataTransfer, prepareImage } from '@/lib/image-prep';
 import { useSecondsLeft, useTransferStatus } from '@/hooks/useTransferStatus';
-import { ModeToggle, type TransferMode } from './ModeToggle';
+import { Segmented } from './Segmented';
+
+type TransferMode = 'text' | 'image' | 'file';
+
+const MODES = [
+  { value: 'text', label: 'Text' },
+  { value: 'image', label: 'Image' },
+  { value: 'file', label: 'File' },
+] as const;
 
 type Phase = 'idle' | 'creating' | 'shown' | 'error';
 
@@ -12,25 +28,30 @@ type Transfer = {
   code: string;
   expires_at: string;
   sender_token: string;
+  kind: TransferMode;
 };
 
-type CreateResponse = Transfer & {
+type CreateResponse = Omit<Transfer, 'kind'> & {
   upload?: { path: string; token: string };
   message?: string;
   error?: string;
 };
 
-export function SendSection({ minimalMobile = false }: { minimalMobile?: boolean }) {
+type Prepared = { blob: Blob; type: string };
+
+export function SendSection() {
   const [mode, setMode] = useState<TransferMode>('text');
   const [content, setContent] = useState('');
   const [image, setImage] = useState<File | null>(null);
+  const [doc, setDoc] = useState<File | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [isDragging, setIsDragging] = useState(false);
   const [phase, setPhase] = useState<Phase>('idle');
   const [transfer, setTransfer] = useState<Transfer | null>(null);
   const [errorMsg, setErrorMsg] = useState('');
   const rootRef = useRef<HTMLDivElement>(null);
-  const fileInputRef = useRef<HTMLInputElement>(null);
+  const imageInputRef = useRef<HTMLInputElement>(null);
+  const docInputRef = useRef<HTMLInputElement>(null);
 
   const status = useTransferStatus(transfer?.code ?? null, transfer?.sender_token ?? null);
   const secondsLeft = useSecondsLeft(transfer?.expires_at ?? null);
@@ -46,8 +67,7 @@ export function SendSection({ minimalMobile = false }: { minimalMobile?: boolean
     return () => URL.revokeObjectURL(url);
   }, [image]);
 
-  // Pasting an image anywhere on the page selects it. Only the visible copy of
-  // this section reacts (desktop and mobile layouts are both mounted).
+  // Pasting an image anywhere on the page selects it, while this panel is visible.
   useEffect(() => {
     if (phase !== 'idle' && phase !== 'error') return;
     const onPaste = (e: ClipboardEvent) => {
@@ -61,14 +81,33 @@ export function SendSection({ minimalMobile = false }: { minimalMobile?: boolean
     return () => document.removeEventListener('paste', onPaste);
   }, [phase]);
 
-  const chooseImage = (file: File) => {
-    setImage(file);
-    setMode('image');
+  const clearError = () => {
     setErrorMsg('');
     if (phase === 'error') setPhase('idle');
   };
 
-  const canSend = mode === 'text' ? content.trim().length > 0 : image !== null;
+  const chooseImage = (file: File) => {
+    setImage(file);
+    setMode('image');
+    clearError();
+  };
+
+  const chooseDoc = (file: File) => {
+    // An image dropped on the File tab is better sent as an image.
+    if (file.type.startsWith('image/') && !isAllowedFileName(file.name)) return chooseImage(file);
+    setDoc(file);
+    setMode('file');
+    clearError();
+    if (!isAllowedFileName(file.name)) {
+      setErrorMsg('This file type is not supported. Try PDF, STL, OBJ, 3MF, STEP, Office documents, text or ZIP.');
+    } else if (file.size > MAX_FILE_BYTES) {
+      setErrorMsg('This file is larger than 10 MB.');
+    }
+  };
+
+  const docProblem = doc !== null && (!isAllowedFileName(doc.name) || doc.size > MAX_FILE_BYTES);
+  const canSend =
+    mode === 'text' ? content.trim().length > 0 : mode === 'image' ? image !== null : doc !== null && !docProblem;
 
   const fail = (message: string) => {
     setErrorMsg(message);
@@ -83,13 +122,16 @@ export function SendSection({ minimalMobile = false }: { minimalMobile?: boolean
 
     try {
       let body: Record<string, unknown>;
-      let prepared: { blob: Blob; type: string } | null = null;
+      let prepared: Prepared | null = null;
 
       if (mode === 'text') {
         body = { kind: 'text', content };
-      } else {
+      } else if (mode === 'image') {
         prepared = await prepareImage(image!);
         body = { kind: 'image', mime_type: prepared.type, size_bytes: prepared.blob.size };
+      } else {
+        prepared = { blob: doc!, type: FILE_STORAGE_TYPE };
+        body = { kind: 'file', file_name: doc!.name, size_bytes: doc!.size };
       }
 
       const res = await fetch('/api/transfers', {
@@ -100,14 +142,19 @@ export function SendSection({ minimalMobile = false }: { minimalMobile?: boolean
       const data: CreateResponse = await res.json();
       if (!res.ok) throw new Error(data.message || data.error || 'Failed to generate code');
 
-      const created = { code: data.code, expires_at: data.expires_at, sender_token: data.sender_token };
+      const created: Transfer = {
+        code: data.code,
+        expires_at: data.expires_at,
+        sender_token: data.sender_token,
+        kind: mode,
+      };
       setTransfer(created);
       setPhase('shown');
 
-      // Show the code straight away; the image uploads while the other device
+      // Show the code straight away; the upload runs while the other device
       // gets ready to type it.
       if (prepared && data.upload) {
-        uploadImage(created, data.upload, prepared).catch((err: Error) => {
+        upload(created, data.upload, prepared).catch((err: Error) => {
           // Withdraw the code so the receiver doesn't wait on an upload that will never finish.
           fetch(`/api/transfers/${created.code}`, {
             method: 'DELETE',
@@ -121,14 +168,10 @@ export function SendSection({ minimalMobile = false }: { minimalMobile?: boolean
     }
   };
 
-  const uploadImage = async (
-    created: Transfer,
-    upload: { path: string; token: string },
-    prepared: { blob: Blob; type: string }
-  ) => {
+  const upload = async (created: Transfer, target: { path: string; token: string }, prepared: Prepared) => {
     const { error } = await createClient()
       .storage.from(STORAGE_BUCKET)
-      .uploadToSignedUrl(upload.path, upload.token, prepared.blob, { contentType: prepared.type });
+      .uploadToSignedUrl(target.path, target.token, prepared.blob, { contentType: prepared.type });
     if (error) throw new Error('Upload failed. Check your connection and try again.');
 
     const res = await fetch(`/api/transfers/${created.code}/ready`, {
@@ -145,6 +188,7 @@ export function SendSection({ minimalMobile = false }: { minimalMobile?: boolean
     setPhase('idle');
     setContent('');
     setImage(null);
+    setDoc(null);
     setTransfer(null);
     setErrorMsg('');
   };
@@ -159,75 +203,85 @@ export function SendSection({ minimalMobile = false }: { minimalMobile?: boolean
     reset();
   };
 
+  const dropHandlers = (onFile: (file: File) => void, pick: (data: DataTransfer) => File | null) => ({
+    onDragOver: (e: React.DragEvent) => {
+      e.preventDefault();
+      setIsDragging(true);
+    },
+    onDragLeave: () => setIsDragging(false),
+    onDrop: (e: React.DragEvent) => {
+      e.preventDefault();
+      setIsDragging(false);
+      const file = pick(e.dataTransfer);
+      if (file) onFile(file);
+    },
+  });
+
+  const sentKind = transfer?.kind ?? mode;
   const expired = status === 'expired' || secondsLeft === 0;
+  const uploading = status === 'uploading' || (sentKind !== 'text' && status === null);
   const view: 'compose' | 'code' | 'consumed' | 'expired' =
     phase !== 'shown' ? 'compose' : status === 'consumed' ? 'consumed' : expired ? 'expired' : 'code';
 
   return (
-    <div
-      ref={rootRef}
-      className={minimalMobile ? '' : 'glass-panel'}
-      style={
-        minimalMobile
-          ? { display: 'flex', flexDirection: 'column', gap: '1.5rem', width: '100%' }
-          : { padding: '2rem', display: 'flex', flexDirection: 'column', gap: '1.5rem' }
-      }
-    >
-      {!minimalMobile && <p className="section-label">Send</p>}
-
+    <div ref={rootRef}>
       {view === 'compose' && (
-        <>
-          <ModeToggle mode={mode} onChange={setMode} disabled={phase === 'creating'} />
+        <div className="stack enter" key="compose">
+          <Segmented
+            options={MODES}
+            value={mode}
+            onChange={(m) => {
+              setMode(m);
+              clearError();
+            }}
+            label="What to send"
+            size="sm"
+            disabled={phase === 'creating'}
+          />
 
-          {mode === 'text' ? (
+          {mode === 'text' && (
             <textarea
+              className="field enter"
+              key="text"
               value={content}
               onChange={(e) => setContent(e.target.value)}
-              placeholder="Paste your text here…"
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) handleGenerate();
+              }}
+              placeholder="Paste or type something…"
               aria-label="Text to send"
               disabled={phase === 'creating'}
-              rows={8}
-              className="field"
-              style={{ resize: 'vertical' }}
             />
-          ) : (
+          )}
+
+          {mode === 'image' && (
             <div
-              className={`dropzone${isDragging ? ' dropzone--active' : ''}`}
-              onDragOver={(e) => {
-                e.preventDefault();
-                setIsDragging(true);
-              }}
-              onDragLeave={() => setIsDragging(false)}
-              onDrop={(e) => {
-                e.preventDefault();
-                setIsDragging(false);
-                const file = imageFromDataTransfer(e.dataTransfer);
-                if (file) chooseImage(file);
-              }}
+              key="image"
+              className={`dropzone enter${isDragging ? ' dropzone--active' : ''}`}
+              {...dropHandlers(chooseImage, imageFromDataTransfer)}
             >
               {previewUrl ? (
                 <>
                   {/* eslint-disable-next-line @next/next/no-img-element -- local blob preview */}
-                  <img src={previewUrl} alt="Selected image" className="image-preview" />
-                  <div style={{ display: 'flex', gap: '1rem', justifyContent: 'center' }}>
-                    <button type="button" className="link-btn" onClick={() => fileInputRef.current?.click()}>
+                  <img src={previewUrl} alt="Selected image" className="preview" key={previewUrl} />
+                  <div className="dropzone-actions">
+                    <button type="button" className="link" onClick={() => imageInputRef.current?.click()}>
                       Choose another
                     </button>
-                    <button type="button" className="link-btn" onClick={() => setImage(null)}>
+                    <button type="button" className="link" onClick={() => setImage(null)}>
                       Remove
                     </button>
                   </div>
                 </>
               ) : (
-                <button type="button" className="dropzone-empty" onClick={() => fileInputRef.current?.click()}>
-                  <span style={{ fontSize: '0.9rem' }}>Choose an image</span>
-                  <span style={{ fontSize: '0.72rem', color: 'var(--accent-dim)' }}>
-                    or drop / paste it here · up to 10 MB
-                  </span>
-                </button>
+                <EmptyDrop
+                  title="Choose an image"
+                  sub="or drop or paste it here · up to 10 MB"
+                  onClick={() => imageInputRef.current?.click()}
+                />
               )}
               <input
-                ref={fileInputRef}
+                ref={imageInputRef}
                 type="file"
                 accept="image/*"
                 hidden
@@ -240,78 +294,125 @@ export function SendSection({ minimalMobile = false }: { minimalMobile?: boolean
             </div>
           )}
 
+          {mode === 'file' && (
+            <div
+              key="file"
+              className={`dropzone enter${isDragging ? ' dropzone--active' : ''}`}
+              {...dropHandlers(chooseDoc, (data) => data.files[0] ?? null)}
+            >
+              {doc ? (
+                <>
+                  <FileTile name={doc.name} size={doc.size} />
+                  <div className="dropzone-actions">
+                    <button type="button" className="link" onClick={() => docInputRef.current?.click()}>
+                      Choose another
+                    </button>
+                    <button
+                      type="button"
+                      className="link"
+                      onClick={() => {
+                        setDoc(null);
+                        clearError();
+                      }}
+                    >
+                      Remove
+                    </button>
+                  </div>
+                </>
+              ) : (
+                <EmptyDrop
+                  title="Choose a file"
+                  sub="PDF, STL, 3MF, STEP, Office, ZIP… · up to 10 MB"
+                  onClick={() => docInputRef.current?.click()}
+                />
+              )}
+              <input
+                ref={docInputRef}
+                type="file"
+                accept={FILE_ACCEPT}
+                hidden
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  if (file) chooseDoc(file);
+                  e.target.value = '';
+                }}
+              />
+            </div>
+          )}
+
           {errorMsg && (
-            <p role="alert" style={{ color: 'var(--error)', fontSize: '0.8rem', letterSpacing: '0.02em' }}>
+            <p role="alert" className="error">
               {errorMsg}
             </p>
           )}
 
-          <button className="btn-primary" onClick={handleGenerate} disabled={!canSend || phase === 'creating'}>
-            {phase === 'creating' ? <span className="spinner" /> : 'Generate Code'}
+          <button className="btn btn-primary" onClick={handleGenerate} disabled={!canSend || phase === 'creating'}>
+            {phase === 'creating' ? <span className="spinner" aria-label="Creating code" /> : 'Get code'}
           </button>
-        </>
+        </div>
       )}
 
       {view === 'code' && transfer && (
-        <div className="result-center" style={{ gap: '2rem' }}>
-          <p style={{ fontSize: '0.75rem', letterSpacing: '0.1em', color: 'var(--accent-dim)', textTransform: 'uppercase' }}>
-            Enter this code on your other device
-          </p>
+        <div className="stack center enter" key="code" style={{ gap: 20, paddingTop: 8 }}>
+          <p className="eyebrow">Your code</p>
 
-          <div
-            className="text-mono"
-            aria-live="polite"
-            style={{
-              fontSize: 'clamp(3rem, 10vw, 5rem)',
-              fontWeight: 700,
-              letterSpacing: '0.22em',
-              color: 'var(--accent)',
-              lineHeight: 1,
-            }}
-          >
-            {transfer.code}
+          <div className="code" aria-live="polite" aria-label={`Code ${transfer.code.split('').join(' ')}`}>
+            {transfer.code.split('').map((char, i) => (
+              <span key={`${transfer.code}-${i}`} className="code-char" style={{ '--i': i } as CSSProperties} aria-hidden>
+                {char}
+              </span>
+            ))}
           </div>
 
-          <p style={{ fontSize: '0.72rem', color: 'rgba(255,255,255,0.35)', letterSpacing: '0.04em' }}>
-            {status === 'uploading' || (mode === 'image' && status === null)
-              ? 'Uploading image…'
-              : `Expires in ${formatSeconds(secondsLeft)} · used once`}
+          <p className="hint">Type it on your other device.</p>
+
+          <div className={`timer${uploading ? ' timer--busy' : ''}`} aria-hidden>
+            <div
+              className="timer-bar"
+              style={uploading ? undefined : { transform: `scaleX(${(secondsLeft ?? 0) / (EXPIRY_MINUTES * 60)})` }}
+            />
+          </div>
+          <p className="hint" style={{ marginTop: -8 }}>
+            {uploading ? `Uploading ${sentKind}…` : `${formatSeconds(secondsLeft)} left · works once`}
           </p>
 
-          <button className="btn-secondary" onClick={cancel}>
+          <button className="link" onClick={cancel}>
             Cancel
           </button>
         </div>
       )}
 
       {view === 'expired' && (
-        <div className="result-center" style={{ gap: '1.5rem' }}>
+        <div className="stack center enter" key="expired" style={{ paddingTop: 8 }}>
           <div>
-            <p style={{ marginBottom: '0.4rem' }}>Code expired</p>
-            <p style={{ fontSize: '0.8rem', color: 'var(--accent-dim)' }}>
-              It wasn&apos;t used within 10 minutes.
+            <p className="title">Code expired</p>
+            <p className="hint" style={{ marginTop: 6 }}>
+              It wasn&apos;t used within {EXPIRY_MINUTES} minutes.
             </p>
           </div>
-          <button className="btn-primary" onClick={handleGenerate} disabled={!canSend}>
-            Generate New Code
+          <button className="btn btn-primary" onClick={handleGenerate} disabled={!canSend}>
+            Get a new code
           </button>
-          <button className="link-btn" onClick={reset}>
+          <button className="link" onClick={reset}>
             Start over
           </button>
         </div>
       )}
 
       {view === 'consumed' && (
-        <div className="result-center" style={{ gap: '1.5rem' }}>
-          <div className="success-check" aria-hidden>
-            ✓
-          </div>
+        <div className="stack center enter" key="consumed" style={{ paddingTop: 8 }}>
+          <svg className="check" viewBox="0 0 56 56" fill="none" aria-hidden>
+            <circle cx="28" cy="28" r="27" strokeWidth="1" />
+            <path d="M20 28.5l5.5 5.5L37 22.5" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
           <div>
-            <p style={{ marginBottom: '0.4rem' }}>Transfer complete</p>
-            <p style={{ fontSize: '0.8rem', color: 'var(--accent-dim)' }}>Received on the other device.</p>
+            <p className="title">Received</p>
+            <p className="hint" style={{ marginTop: 6 }}>
+              Your {sentKind} arrived on the other device.
+            </p>
           </div>
-          <button className="btn-primary" onClick={reset}>
-            Send Something Else
+          <button className="btn btn-primary" onClick={reset}>
+            Send something else
           </button>
         </div>
       )}
@@ -319,8 +420,42 @@ export function SendSection({ minimalMobile = false }: { minimalMobile?: boolean
   );
 }
 
+function EmptyDrop({ title, sub, onClick }: { title: string; sub: string; onClick: () => void }) {
+  return (
+    <button type="button" className="dropzone-empty" onClick={onClick}>
+      <span className="dropzone-icon" aria-hidden>
+        <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
+          <path
+            d="M8 12V3M4 7l4-4 4 4"
+            stroke="currentColor"
+            strokeWidth="1.5"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        </svg>
+      </span>
+      <span className="dropzone-title">{title}</span>
+      <span className="dropzone-sub">{sub}</span>
+    </button>
+  );
+}
+
+export function FileTile({ name, size }: { name: string; size: number | null }) {
+  const dot = name.lastIndexOf('.');
+  const ext = dot > 0 ? name.slice(dot + 1).toUpperCase() : 'FILE';
+  return (
+    <div className="file-tile enter">
+      <span className="file-badge">{ext.slice(0, 4)}</span>
+      <span className="file-meta">
+        <span className="file-name">{name}</span>
+        {size !== null && <span className="hint">{formatBytes(size)}</span>}
+      </span>
+    </div>
+  );
+}
+
 function formatSeconds(total: number | null) {
-  if (total === null) return '10:00';
+  if (total === null) return `${EXPIRY_MINUTES}:00`;
   const m = Math.floor(total / 60);
   const s = total % 60;
   return `${m}:${String(s).padStart(2, '0')}`;

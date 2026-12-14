@@ -5,8 +5,13 @@ import {
   IMAGE_EXTENSIONS,
   MAX_CONTENT_LENGTH,
   MAX_IMAGE_BYTES,
+  MAX_FILE_BYTES,
   STORAGE_BUCKET,
+  cleanFileName,
+  fileExtension,
+  isAllowedFileName,
   isAllowedImageType,
+  FILE_STORAGE_TYPE,
 } from '@/lib/limits';
 import { clientIp, rateLimit } from '@/lib/server/rate-limit';
 import { generateSenderToken, hashSenderToken } from '@/lib/server/sender-token';
@@ -19,7 +24,8 @@ const CREATE_WINDOW_MS = 10 * 60 * 1000;
 
 type TransferInsert =
   | { kind: 'text'; content: string; ready: true }
-  | { kind: 'image'; storage_path: string; mime_type: string; size_bytes: number; ready: false };
+  | { kind: 'image'; storage_path: string; mime_type: string; size_bytes: number; ready: false }
+  | { kind: 'file'; storage_path: string; mime_type: string; size_bytes: number; file_name: string; ready: false };
 
 export async function POST(request: Request) {
   const limited = rateLimit(`create:${clientIp(request)}`, CREATE_LIMIT, CREATE_WINDOW_MS);
@@ -62,8 +68,28 @@ export async function POST(request: Request) {
       size_bytes,
       ready: false,
     };
+  } else if (kind === 'file') {
+    const { size_bytes } = body;
+    const file_name = typeof body.file_name === 'string' ? cleanFileName(body.file_name) : '';
+    if (!file_name || !isAllowedFileName(file_name)) {
+      return errorResponse(400, 'INVALID_FILE', 'This file type is not supported');
+    }
+    if (typeof size_bytes !== 'number' || !Number.isInteger(size_bytes) || size_bytes <= 0) {
+      return errorResponse(400, 'INVALID_FILE', 'File size is missing');
+    }
+    if (size_bytes > MAX_FILE_BYTES) {
+      return errorResponse(400, 'FILE_TOO_LARGE', 'File is larger than 10 MB');
+    }
+    insert = {
+      kind: 'file',
+      storage_path: `${crypto.randomUUID()}.${fileExtension(file_name)}`,
+      mime_type: FILE_STORAGE_TYPE,
+      size_bytes,
+      file_name,
+      ready: false,
+    };
   } else {
-    return errorResponse(400, 'INVALID_REQUEST', 'kind must be "text" or "image"');
+    return errorResponse(400, 'INVALID_REQUEST', 'kind must be "text", "image" or "file"');
   }
 
   try {

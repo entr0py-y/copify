@@ -1,39 +1,33 @@
-export const dynamic = 'force-dynamic';
+import type { CSSProperties } from 'react';
 import { HomeClient } from '@/components/HomeClient';
+
+export const dynamic = 'force-dynamic';
+
+const delay = (ms: number) => ({ '--d': `${ms}ms` }) as CSSProperties;
 
 export default function Home() {
   return (
-    <div className="main-layout">
-      <main
-        style={{
-          flex: 1,
-          display: 'flex',
-          flexDirection: 'column',
-          justifyContent: 'center',
-        }}
-      >
-        {/* Dynamic Responsive Layout */}
+    <div className="shell">
+      <header className="topbar rise">
+        <span className="wordmark">copify</span>
+        <span className="topbar-note">No account needed</span>
+      </header>
+
+      <main className="stage">
+        <div className="intro rise" style={delay(80)}>
+          <h1 className="headline">
+            Move text, images &amp; files
+            <br />
+            <em>between devices.</em>
+          </h1>
+          <p className="lede">Get a short code on one device. Type it on the other.</p>
+        </div>
+
         <HomeClient />
       </main>
 
-      <footer
-        className="animate-fade-in delay-400"
-        style={{
-          padding: '1.5rem',
-          textAlign: 'center',
-        }}
-      >
-        <p
-          className="text-mono"
-          style={{
-            fontSize: '0.65rem',
-            letterSpacing: '0.22em',
-            color: 'rgba(255,255,255,0.18)',
-            textTransform: 'uppercase',
-          }}
-        >
-          No Login Required.
-        </p>
+      <footer className="foot rise" style={delay(240)}>
+        Codes work once and expire after 10 minutes.
       </footer>
     </div>
   );

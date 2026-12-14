@@ -29,3 +29,39 @@ export const IMAGE_EXTENSIONS: Record<AllowedImageType, string> = {
   'image/heic': 'heic',
   'image/heif': 'heif',
 };
+
+// Small documents ("File" transfers). They are stored and served as opaque
+// downloads, never displayed in the page.
+export const MAX_FILE_BYTES = 10 * 1024 * 1024; // keep in step with the bucket's file_size_limit
+export const FILE_STORAGE_TYPE = 'application/octet-stream';
+export const FILE_EXTENSIONS = [
+  'pdf', 'stl', 'obj', '3mf', 'step', 'stp', 'gcode',
+  'txt', 'md', 'csv', 'json', 'rtf', 'epub',
+  'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx', 'odt', 'ods', 'odp',
+  'zip',
+] as const;
+export const FILE_ACCEPT = FILE_EXTENSIONS.map((e) => `.${e}`).join(',');
+
+export function fileExtension(name: string): string {
+  const dot = name.lastIndexOf('.');
+  return dot > 0 ? name.slice(dot + 1).toLowerCase() : '';
+}
+
+export function isAllowedFileName(name: string): boolean {
+  return (FILE_EXTENSIONS as readonly string[]).includes(fileExtension(name));
+}
+
+/** A safe display and download name: no paths, control characters or quotes, at most 120 characters. */
+export function cleanFileName(name: string): string {
+  const base = name.split(/[\\/]/).pop() ?? '';
+  const cleaned = base.replace(/[\u0000-\u001f\u007f"<>|:*?]/g, '').trim();
+  if (cleaned.length <= 120) return cleaned;
+  const ext = fileExtension(cleaned);
+  return `${cleaned.slice(0, 120 - ext.length - 1)}.${ext}`;
+}
+
+export function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}

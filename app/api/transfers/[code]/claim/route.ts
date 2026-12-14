@@ -12,10 +12,11 @@ const CLAIM_LIMIT = 30;
 const CLAIM_WINDOW_MS = 10 * 60 * 1000;
 
 type ClaimedRow = {
-  kind: 'text' | 'image';
+  kind: 'text' | 'image' | 'file';
   content: string | null;
   storage_path: string | null;
   mime_type: string | null;
+  file_name?: string | null; // added by migration 003
 };
 
 // POST, not GET: claiming uses the transfer up, so link previews and
@@ -52,30 +53,36 @@ export async function POST(request: Request, { params }: { params: Promise<{ cod
     }
 
     const path = claimed.storage_path;
-    if (!path) throw new Error(`Image transfer ${code} has no storage path`);
+    if (!path) throw new Error(`Transfer ${code} has no storage path`);
 
     // Delete the file once the response is done, whether or not it succeeded:
     // the transfer is already used up.
     after(async () => {
       const { error: removeError } = await supabase.storage.from(STORAGE_BUCKET).remove([path]);
-      if (removeError) console.error('Failed to delete image', path, removeError);
+      if (removeError) console.error('Failed to delete file', path, removeError);
       await supabase.from('transfers').update({ storage_path: null }).eq('storage_path', path);
     });
 
     const { data: file, error: downloadError } = await supabase.storage.from(STORAGE_BUCKET).download(path);
     if (downloadError || !file) throw downloadError ?? new Error('Empty download');
 
-    return new Response(file, {
-      status: 200,
-      headers: {
-        'Content-Type': claimed.mime_type ?? 'application/octet-stream',
-        'Content-Length': String(file.size),
-        'Cache-Control': 'no-store',
-        'X-Content-Type-Options': 'nosniff',
-        'Content-Security-Policy': "default-src 'none'",
-        'X-Transfer-Kind': 'image',
-      },
-    });
+    const headers: Record<string, string> = {
+      'Content-Type': claimed.mime_type ?? 'application/octet-stream',
+      'Content-Length': String(file.size),
+      'Cache-Control': 'no-store',
+      'X-Content-Type-Options': 'nosniff',
+      'Content-Security-Policy': "default-src 'none'; sandbox",
+      'X-Transfer-Kind': claimed.kind,
+    };
+    if (claimed.kind === 'file') {
+      // Documents are always downloads, never rendered by the browser.
+      const name = encodeURIComponent(claimed.file_name || `copify-${code}`);
+      headers['Content-Type'] = 'application/octet-stream';
+      headers['Content-Disposition'] = `attachment; filename*=UTF-8''${name}`;
+      headers['X-File-Name'] = name;
+    }
+
+    return new Response(file, { status: 200, headers });
   } catch (error) {
     console.error('Error claiming transfer:', error);
     return errorResponse(500, 'INTERNAL_SERVER_ERROR', 'An unexpected error occurred');

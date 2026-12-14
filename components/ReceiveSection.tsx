@@ -3,14 +3,16 @@ import { useEffect, useRef, useState } from 'react';
 import { toPngBlob } from '@/lib/image-prep';
 import { IMAGE_EXTENSIONS, isAllowedImageType } from '@/lib/limits';
 import { CODE_LENGTHS } from '@/lib/code-generator';
-
-const isCompleteLength = (code: string) => (CODE_LENGTHS as readonly number[]).includes(code.length);
+import { FileTile } from './SendSection';
 
 type Result =
   | { kind: 'text'; text: string }
-  | { kind: 'image'; blob: Blob; url: string; fileName: string };
+  | { kind: 'image'; blob: Blob; url: string; fileName: string }
+  | { kind: 'file'; blob: Blob; url: string; fileName: string };
 
-export function ReceiveSection({ minimalMobile = false }: { minimalMobile?: boolean }) {
+const isCompleteLength = (code: string) => (CODE_LENGTHS as readonly number[]).includes(code.length);
+
+export function ReceiveSection({ active = true }: { active?: boolean }) {
   const [code, setCode] = useState('');
   const [status, setStatus] = useState<'idle' | 'loading' | 'success' | 'error'>('idle');
   const [result, setResult] = useState<Result | null>(null);
@@ -19,9 +21,14 @@ export function ReceiveSection({ minimalMobile = false }: { minimalMobile?: bool
   const inputRef = useRef<HTMLInputElement>(null);
   const noticeTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
-  // Free the image's object URL when it is replaced or the section unmounts.
+  // Put the cursor in the code field when this tab is opened.
   useEffect(() => {
-    if (result?.kind !== 'image') return;
+    if (active && status !== 'success') inputRef.current?.focus({ preventScroll: true });
+  }, [active, status]);
+
+  // Free the object URL when the result is replaced or the section unmounts.
+  useEffect(() => {
+    if (!result || result.kind === 'text') return;
     return () => URL.revokeObjectURL(result.url);
   }, [result]);
 
@@ -42,12 +49,22 @@ export function ReceiveSection({ minimalMobile = false }: { minimalMobile?: bool
 
     try {
       const res = await fetch(`/api/transfers/${code}/claim`, { method: 'POST', cache: 'no-store' });
+      const kind = res.headers.get('X-Transfer-Kind');
 
-      if (res.ok && res.headers.get('X-Transfer-Kind') === 'image') {
+      if (res.ok && kind === 'image') {
         const blob = await res.blob();
         const type = blob.type || res.headers.get('Content-Type') || 'image/png';
         const ext = isAllowedImageType(type) ? IMAGE_EXTENSIONS[type] : 'png';
         setResult({ kind: 'image', blob, url: URL.createObjectURL(blob), fileName: `copify-${code}.${ext}` });
+        setStatus('success');
+        return;
+      }
+
+      if (res.ok && kind === 'file') {
+        const blob = await res.blob();
+        const encoded = res.headers.get('X-File-Name');
+        const fileName = encoded ? decodeURIComponent(encoded) : `copify-${code}`;
+        setResult({ kind: 'file', blob, url: URL.createObjectURL(blob), fileName });
         setStatus('success');
         return;
       }
@@ -73,7 +90,7 @@ export function ReceiveSection({ minimalMobile = false }: { minimalMobile?: bool
   const copyText = async (text: string) => {
     try {
       await navigator.clipboard.writeText(text);
-      flash('Copied ✓');
+      flash('Copied');
     } catch {
       flash('Copy failed: select the text and copy it manually');
     }
@@ -83,13 +100,13 @@ export function ReceiveSection({ minimalMobile = false }: { minimalMobile?: bool
     try {
       // Pass a promise so Safari keeps the user gesture while the PNG is made.
       await navigator.clipboard.write([new ClipboardItem({ 'image/png': toPngBlob(blob) })]);
-      flash('Copied ✓');
+      flash('Copied');
     } catch {
-      flash('Copy is not supported here: use Download or Share');
+      flash('Copying images is not supported here: use Download or Share');
     }
   };
 
-  const shareImage = async (blob: Blob, fileName: string) => {
+  const share = async (blob: Blob, fileName: string) => {
     const file = new File([blob], fileName, { type: blob.type });
     try {
       await navigator.share({ files: [file] });
@@ -109,113 +126,108 @@ export function ReceiveSection({ minimalMobile = false }: { minimalMobile?: bool
     setResult(null);
     setErrorMsg('');
     setNotice('');
-    setTimeout(() => inputRef.current?.focus(), 50);
   };
 
-  return (
-    <div
-      className={minimalMobile ? '' : 'glass-panel'}
-      style={
-        minimalMobile
-          ? { display: 'flex', flexDirection: 'column', gap: '1.5rem', width: '100%' }
-          : { padding: '2rem', display: 'flex', flexDirection: 'column', gap: '1.5rem' }
-      }
-    >
-      {!minimalMobile && <p className="section-label">Receive</p>}
-
-      {status !== 'success' || !result ? (
-        <form onSubmit={handleRetrieve} style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem', flex: 1 }}>
-          <div
-            style={{
-              display: 'flex',
-              flexDirection: 'column',
-              alignItems: 'center',
-              gap: '2rem',
-              flex: 1,
-              padding: '1.5rem 0',
-            }}
-          >
-            <label
-              htmlFor={minimalMobile ? 'code-input-mobile' : 'code-input'}
-              style={{ fontSize: '0.72rem', letterSpacing: '0.06em', color: 'var(--accent-dim)', textAlign: 'center' }}
-            >
-              Enter the code from your other device
-            </label>
-
-            <input
-              id={minimalMobile ? 'code-input-mobile' : 'code-input'}
-              ref={inputRef}
-              type="text"
-              value={code}
-              onChange={handleCodeChange}
-              placeholder="· · ·"
-              disabled={status === 'loading'}
-              autoComplete="off"
-              autoCapitalize="characters"
-              spellCheck={false}
-              maxLength={5}
-              className="text-mono code-input"
-            />
-          </div>
-
-          {errorMsg && (
-            <p role="alert" style={{ color: 'var(--error)', fontSize: '0.8rem', textAlign: 'center', letterSpacing: '0.02em' }}>
-              {errorMsg}
-            </p>
-          )}
-
-          <button type="submit" className="btn-secondary" disabled={!isCompleteLength(code) || status === 'loading'}>
-            {status === 'loading' ? <span className="spinner" /> : 'Retrieve'}
+  if (status === 'success' && result) {
+    return (
+      <div className="stack enter" key="result">
+        <div className="row-between">
+          <span className="eyebrow">Received</span>
+          <button onClick={reset} className="link">
+            Enter another code
           </button>
-        </form>
-      ) : (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem', flex: 1 }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-            <span
-              style={{ fontSize: '0.7rem', letterSpacing: '0.12em', textTransform: 'uppercase', color: 'var(--success)' }}
-            >
-              Retrieved
-            </span>
-            <button onClick={reset} className="link-btn">
-              New code
-            </button>
-          </div>
-
-          {result.kind === 'text' ? (
-            <>
-              <div className="field" style={{ overflowY: 'auto', minHeight: '180px', maxHeight: '260px', whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>
-                {result.text}
-              </div>
-              <button className="btn-primary" onClick={() => copyText(result.text)}>
-                {notice || 'Copy Text'}
-              </button>
-            </>
-          ) : (
-            <>
-              {/* eslint-disable-next-line @next/next/no-img-element -- local blob URL */}
-              <img src={result.url} alt="Received image" className="image-preview image-preview--result" />
-              <div className="button-row">
-                <a className="btn-primary" href={result.url} download={result.fileName}>
-                  Download
-                </a>
-                <button className="btn-secondary" onClick={() => copyImage(result.blob)}>
-                  Copy
-                </button>
-                {canShareFiles(result.blob, result.fileName) && (
-                  <button className="btn-secondary" onClick={() => shareImage(result.blob, result.fileName)}>
-                    Share
-                  </button>
-                )}
-              </div>
-              {notice && (
-                <p role="status" style={{ fontSize: '0.75rem', color: 'var(--accent-dim)', textAlign: 'center' }}>
-                  {notice}
-                </p>
-              )}
-            </>
-          )}
         </div>
+
+        {result.kind === 'text' && (
+          <>
+            <div className="result-text">{result.text}</div>
+            <button className="btn btn-primary" onClick={() => copyText(result.text)}>
+              <span key={notice || 'copy'} className="enter">
+                {notice || 'Copy text'}
+              </span>
+            </button>
+          </>
+        )}
+
+        {result.kind === 'image' && (
+          <>
+            {/* eslint-disable-next-line @next/next/no-img-element -- local blob URL */}
+            <img src={result.url} alt="Received image" className="result-image enter" />
+            <div className="btn-row">
+              <a className="btn btn-primary" href={result.url} download={result.fileName}>
+                Download
+              </a>
+              <button className="btn btn-ghost" onClick={() => copyImage(result.blob)}>
+                Copy
+              </button>
+              {canShareFiles(result.blob, result.fileName) && (
+                <button className="btn btn-ghost" onClick={() => share(result.blob, result.fileName)}>
+                  Share
+                </button>
+              )}
+            </div>
+          </>
+        )}
+
+        {result.kind === 'file' && (
+          <>
+            <div className="dropzone" style={{ minHeight: 120 }}>
+              <FileTile name={result.fileName} size={result.blob.size} />
+            </div>
+            <div className="btn-row">
+              <a className="btn btn-primary" href={result.url} download={result.fileName}>
+                Download
+              </a>
+              {canShareFiles(result.blob, result.fileName) && (
+                <button className="btn btn-ghost" onClick={() => share(result.blob, result.fileName)}>
+                  Share
+                </button>
+              )}
+            </div>
+          </>
+        )}
+
+        {notice && result.kind !== 'text' && (
+          <p role="status" className="hint enter" style={{ textAlign: 'center' }}>
+            {notice}
+          </p>
+        )}
+      </div>
+    );
+  }
+
+  return (
+    <form className="stack enter" key="form" onSubmit={handleRetrieve} style={{ gap: 20 }}>
+      <div className="stack center" style={{ gap: 12, paddingTop: 8 }}>
+        <label htmlFor="code-input" className="eyebrow">
+          Enter code
+        </label>
+        <input
+          id="code-input"
+          ref={inputRef}
+          type="text"
+          value={code}
+          onChange={handleCodeChange}
+          placeholder="AAA"
+          disabled={status === 'loading'}
+          autoComplete="off"
+          autoCapitalize="characters"
+          spellCheck={false}
+          maxLength={5}
+          className="code-input"
+        />
+        <p className="hint">From your other device · 3 or 5 characters</p>
+      </div>
+
+      {errorMsg && (
+        <p role="alert" className="error" style={{ textAlign: 'center' }}>
+          {errorMsg}
+        </p>
       )}
-    </div>
+
+      <button type="submit" className="btn btn-primary" disabled={!isCompleteLength(code) || status === 'loading'}>
+        {status === 'loading' ? <span className="spinner" aria-label="Receiving" /> : 'Receive'}
+      </button>
+    </form>
   );
 }

@@ -25,7 +25,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ cod
     // to free the code for someone else.
     if (error) throw error;
 
-    if (!transfer || transfer.kind !== 'image' || !transfer.storage_path) {
+    if (!transfer || transfer.kind === 'text' || !transfer.storage_path) {
       return errorResponse(404, 'NOT_FOUND', 'Transfer not found');
     }
     if (transfer.ready) return NextResponse.json({ ok: true });
@@ -37,11 +37,11 @@ export async function POST(request: Request, { params }: { params: Promise<{ cod
       .from(STORAGE_BUCKET)
       .info(transfer.storage_path);
     if (infoError || !info) {
-      return errorResponse(409, 'UPLOAD_MISSING', 'The image has not finished uploading');
+      return errorResponse(409, 'UPLOAD_MISSING', 'The upload has not finished');
     }
     if ((info.size ?? 0) > MAX_IMAGE_BYTES) {
       await supabase.storage.from(STORAGE_BUCKET).remove([transfer.storage_path]);
-      return errorResponse(400, 'IMAGE_TOO_LARGE', 'Image is larger than 10 MB');
+      return errorResponse(400, 'IMAGE_TOO_LARGE', 'File is larger than 10 MB');
     }
 
     const { error: updateError } = await supabase
