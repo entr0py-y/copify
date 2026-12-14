@@ -74,3 +74,23 @@ export async function releaseStaleCode(supabase: SupabaseClient, code: string) {
     if (renameError) throw renameError;
   }
 }
+
+/**
+ * Keeps active codes prefix-free, so the receive screen can submit as soon as
+ * 3 characters are typed: a new 5-character code must not start with an
+ * active 3-character code, and a new 3-character code must not be the start
+ * of an active 5-character code.
+ */
+export async function clashesWithPrefix(supabase: SupabaseClient, code: string): Promise<boolean> {
+  const now = new Date().toISOString();
+  let query = supabase
+    .from('transfers')
+    .select('id', { count: 'exact', head: true })
+    .is('consumed_at', null)
+    .gt('expires_at', now);
+  // Code characters are letters and digits only, so they are safe in a LIKE pattern.
+  query = code.length === 5 ? query.eq('code', code.slice(0, 3)) : query.like('code', `${code}__`);
+  const { count, error } = await query;
+  if (error) throw error;
+  return (count ?? 0) > 0;
+}

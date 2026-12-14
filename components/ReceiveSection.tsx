@@ -40,8 +40,10 @@ export function ReceiveSection({ active = true }: { active?: boolean }) {
     noticeTimer.current = setTimeout(() => setNotice(''), 2000);
   };
 
-  const handleRetrieve = async (e?: React.FormEvent) => {
-    e?.preventDefault();
+  // The code as currently typed, so answers for an older, shorter code can be ignored.
+  const typedRef = useRef('');
+
+  const retrieve = async (code: string) => {
     if (!isCompleteLength(code)) return;
     setStatus('loading');
     setErrorMsg('');
@@ -74,17 +76,30 @@ export function ReceiveSection({ active = true }: { active?: boolean }) {
       setResult({ kind: 'text', text: data.content });
       setStatus('success');
     } catch (err) {
+      // The person kept typing (a 5-character code starts with 3 characters):
+      // this answer is about a code they no longer mean.
+      if (typedRef.current !== code) return;
       setErrorMsg(err instanceof Error ? err.message : 'Failed to retrieve');
       setStatus('error');
     }
   };
 
+  const handleRetrieve = (e: React.FormEvent) => {
+    e.preventDefault();
+    retrieve(code);
+  };
+
+  // Submits by itself once 3 or 5 characters are in. Active codes are kept
+  // prefix-free by the server, so a 3-character match is never the start of
+  // someone else's 5-character code.
   const handleCodeChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const val = e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '');
-    if (val.length <= 5) {
-      setCode(val);
-      if (status === 'error') setStatus('idle');
-    }
+    if (val.length > 5) return;
+    setCode(val);
+    typedRef.current = val;
+    setErrorMsg('');
+    if (status === 'error' || status === 'loading') setStatus('idle');
+    if (isCompleteLength(val) && val !== code) retrieve(val);
   };
 
   const copyText = async (text: string) => {
@@ -209,7 +224,6 @@ export function ReceiveSection({ active = true }: { active?: boolean }) {
           value={code}
           onChange={handleCodeChange}
           placeholder="···"
-          disabled={status === 'loading'}
           autoComplete="off"
           autoCapitalize="characters"
           spellCheck={false}
