@@ -1232,8 +1232,54 @@ textarea.field {
   }
 }
 
-/* Too short to fit everything: let the page scroll instead. */
+/* Very short screens (a 2016 iPhone SE in Safari): drop the headline
+   and tighten everything so the card still fits. */
 @media (max-height: 500px) {
+  .intro {
+    display: none;
+  }
+  .topbar {
+    padding: 8px 0;
+  }
+  .stage {
+    gap: 0;
+  }
+  .stage > .card {
+    margin-top: auto;
+  }
+  .pane {
+    padding-top: 12px;
+  }
+  .card .stack {
+    gap: 10px;
+  }
+  .seg-option {
+    height: 34px;
+  }
+  .seg--sm .seg-option {
+    height: 28px;
+  }
+  .btn {
+    height: 44px;
+  }
+  textarea.field {
+    min-height: 64px;
+  }
+  .dropzone {
+    min-height: 84px;
+  }
+  .dropzone-icon {
+    display: none;
+  }
+  .code-char {
+    width: 44px;
+    height: 50px;
+    font-size: 24px;
+  }
+}
+
+/* Too short to fit everything (phones held sideways): let the page scroll instead. */
+@media (max-height: 420px) {
   .shell {
     height: auto;
     min-height: 100vh;
