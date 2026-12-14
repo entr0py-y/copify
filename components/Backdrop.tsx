@@ -26,11 +26,10 @@ export function Backdrop() {
         ))}
       </svg>
 
-      {/* Hairline and a single ink dot */}
+      {/* Hairline */}
       <svg className="bd bd-line" viewBox="0 0 600 600" fill="none">
         <path d="M0 600L600 0" stroke="var(--beige-deep)" strokeWidth="1" />
       </svg>
-      <span className="bd bd-ink" />
     </div>
   );
 }

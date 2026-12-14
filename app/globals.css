@@ -220,15 +220,6 @@ button:disabled {
   opacity: 0.6;
 }
 
-.bd-ink {
-  width: 7px;
-  height: 7px;
-  top: 22%;
-  right: 18%;
-  background: var(--ink);
-  border-radius: 50%;
-  animation: fade 1.2s 0.4s var(--ease) both, float 9s ease-in-out infinite alternate;
-}
 
 @media (max-width: 640px) {
   .bd-sun {
@@ -250,10 +241,6 @@ button:disabled {
   .bd-line {
     display: none;
   }
-  .bd-ink {
-    top: 14%;
-    right: 10%;
-  }
 }
 
 @keyframes fade {
@@ -268,11 +255,6 @@ button:disabled {
   }
 }
 
-@keyframes float {
-  to {
-    transform: translateY(-14px);
-  }
-}
 
 /* ── Layout helpers ───────────────────────────────────── */
 
