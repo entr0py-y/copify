@@ -73,6 +73,10 @@ export function SendSection({ shared }: { shared?: SharedPayload | null }) {
   const [phase, setPhase] = useState<Phase>('idle');
   const [transfer, setTransfer] = useState<Transfer | null>(null);
   const [uploaded, setUploaded] = useState(0);
+  // Set while files upload, before the code is shown.
+  const [uploadInfo, setUploadInfo] = useState<{ parts: number; count: number } | null>(null);
+  const pendingRef = useRef<{ code: string; token: string } | null>(null);
+  const cancelledRef = useRef(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [copied, setCopied] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
@@ -226,23 +230,46 @@ export function SendSection({ shared }: { shared?: SharedPayload | null }) {
         secret: key?.secret ?? null,
         noun: nounFor(mode, prepared.map((p) => p.type)),
       };
+      // Files: upload everything first. The code is only shown once the
+      // server has every file, and its timer starts then.
+      if (data.uploads) {
+        pendingRef.current = { code: data.code, token: data.sender_token };
+        cancelledRef.current = false;
+        setUploadInfo({ parts: parts.length, count: prepared.length });
+        try {
+          created.expires_at = await uploadAll(created, data.uploads, parts, key);
+        } catch (err) {
+          if (cancelledRef.current) return;
+          withdraw(created.code, created.sender_token);
+          throw err;
+        } finally {
+          pendingRef.current = null;
+          setUploadInfo(null);
+        }
+        if (cancelledRef.current) return;
+        created.totalSeconds = Math.max(1, Math.round((new Date(created.expires_at).getTime() - Date.now()) / 1000));
+      }
+
       setTransfer(created);
       setPhase('shown');
-
-      // Show the code straight away; uploads run while the other device gets ready.
-      if (data.uploads) {
-        uploadAll(created, data.uploads, parts, key).catch((err: Error) => {
-          // Withdraw the code so the receiver doesn't wait on an upload that will never finish.
-          fetch(`/api/transfers/${created.code}`, {
-            method: 'DELETE',
-            headers: { 'x-sender-token': created.sender_token },
-          }).catch(() => {});
-          fail(err.message);
-        });
-      }
     } catch (err) {
+      if (cancelledRef.current) return;
       fail(err instanceof Error ? err.message : 'Something went wrong');
     }
+  };
+
+  /** Deletes a transfer that won't be finished, so its code and files go. */
+  const withdraw = (code: string, token: string) => {
+    fetch(`/api/transfers/${code}`, { method: 'DELETE', headers: { 'x-sender-token': token } }).catch(() => {});
+  };
+
+  /** Stops an upload in progress. The chosen files stay, ready to try again. */
+  const cancelUpload = () => {
+    cancelledRef.current = true;
+    if (pendingRef.current) withdraw(pendingRef.current.code, pendingRef.current.token);
+    pendingRef.current = null;
+    setUploadInfo(null);
+    setPhase('idle');
   };
 
   const uploadAll = async (
@@ -250,11 +277,12 @@ export function SendSection({ shared }: { shared?: SharedPayload | null }) {
     targets: { path: string; token: string }[],
     parts: Part[],
     key: E2EKey | null
-  ) => {
+  ): Promise<string> => {
     const storage = createClient().storage.from(STORAGE_BUCKET);
     let next = 0;
     const worker = async () => {
       while (next < targets.length) {
+        if (cancelledRef.current) throw new Error('Cancelled');
         const i = next++;
         const body = key ? await encryptBlob(key.key, parts[i].blob) : parts[i].blob;
         const { error } = await storage.uploadToSignedUrl(targets[i].path, targets[i].token, body, {
@@ -275,6 +303,8 @@ export function SendSection({ shared }: { shared?: SharedPayload | null }) {
       const data = await res.json().catch(() => ({}));
       throw new Error(data.message || 'Upload could not be confirmed');
     }
+    const confirmed: { expires_at?: string } = await res.json();
+    return confirmed.expires_at ?? created.expires_at;
   };
 
   const reset = () => {
@@ -329,7 +359,7 @@ export function SendSection({ shared }: { shared?: SharedPayload | null }) {
   const sentKind = transfer?.kind ?? mode;
   const noun = transfer?.noun ?? 'text';
   const expired = status === 'expired' || secondsLeft === 0;
-  const uploading = status === 'uploading' || (sentKind !== 'text' && status === null);
+  const uploading = status === 'uploading';
   const view: 'compose' | 'code' | 'consumed' | 'expired' =
     phase !== 'shown' ? 'compose' : status === 'consumed' ? 'consumed' : expired ? 'expired' : 'code';
 
@@ -519,8 +549,28 @@ export function SendSection({ shared }: { shared?: SharedPayload | null }) {
           )}
 
           <button className="btn btn-primary" onClick={handleGenerate} disabled={!canSend || phase === 'creating'}>
-            {phase === 'creating' ? <span className="spinner" aria-label="Creating code" /> : 'Get code'}
+            {uploadInfo ? (
+              <span className="enter" key="uploading">
+                {uploadInfo.parts > uploadInfo.count
+                  ? `Uploading… ${Math.floor((uploaded / uploadInfo.parts) * 100)}%`
+                  : uploadInfo.count > 1
+                    ? `Uploading ${Math.min(uploaded + 1, uploadInfo.count)} of ${uploadInfo.count}…`
+                    : 'Uploading…'}
+              </span>
+            ) : phase === 'creating' ? (
+              <span className="spinner" aria-label="Creating code" />
+            ) : (
+              'Get code'
+            )}
           </button>
+          {uploadInfo && (
+            <p className="hint enter" style={{ textAlign: 'center', marginTop: -4 }}>
+              Your code appears once the upload finishes ·{' '}
+              <button type="button" className="link" onClick={cancelUpload}>
+                Cancel
+              </button>
+            </p>
+          )}
         </div>
       )}
 

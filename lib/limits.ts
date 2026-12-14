@@ -13,6 +13,18 @@ export function isExpiryOption(n: unknown): n is ExpiryMinutes {
   return (EXPIRY_OPTIONS as readonly unknown[]).includes(n);
 }
 
+// Files: the code is only shown once the upload is done, and its timer starts
+// then. Until that point the transfer has this long to finish uploading.
+export const UPLOAD_WINDOW_MINUTES = 30;
+
+/** The expiry the sender chose, from a file transfer's creation and upload deadline. */
+export function chosenExpiry(createdAt: Date, uploadDeadline: Date): ExpiryMinutes {
+  const minutes = (uploadDeadline.getTime() - createdAt.getTime()) / 60_000 - UPLOAD_WINDOW_MINUTES;
+  return EXPIRY_OPTIONS.reduce((best, option) =>
+    Math.abs(option - minutes) < Math.abs(best - minutes) ? option : best
+  );
+}
+
 // Several images or files can travel under one code.
 export const MAX_ITEMS = 10;
 // Bytes that encryption adds to each part (12-byte nonce + 16-byte tag).

@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { createAdminClient } from '@/lib/supabase/admin';
 import { isValidCodeFormat } from '@/lib/code-generator';
-import { E2E_OVERHEAD_BYTES, MAX_TOTAL_BYTES, MAX_UPLOAD_LABEL, STORAGE_BUCKET } from '@/lib/limits';
+import { E2E_OVERHEAD_BYTES, MAX_TOTAL_BYTES, MAX_UPLOAD_LABEL, STORAGE_BUCKET, chosenExpiry } from '@/lib/limits';
 import { itemPaths, type StoredItem } from '@/lib/transfer-types';
 import { hashSenderToken } from '@/lib/server/sender-token';
 import { errorResponse } from '@/lib/server/responses';
@@ -22,7 +22,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ cod
     // Looked up by token alone: a used short code's row may have been renamed.
     const { data: transfer, error } = await supabase
       .from('transfers')
-      .select('id, kind, ready, storage_path, items, expires_at')
+      .select('id, kind, ready, storage_path, items, expires_at, created_at')
       .eq('sender_token_hash', hashSenderToken(token))
       .maybeSingle();
     if (error) throw error;
@@ -31,7 +31,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ cod
     if (!transfer || transfer.kind === 'text' || !items?.length) {
       return errorResponse(404, 'NOT_FOUND', 'Transfer not found');
     }
-    if (transfer.ready) return NextResponse.json({ ok: true });
+    if (transfer.ready) return NextResponse.json({ ok: true, expires_at: transfer.expires_at });
     if (new Date(transfer.expires_at) < new Date()) {
       return errorResponse(410, 'EXPIRED', 'Transfer has expired');
     }
@@ -48,13 +48,16 @@ export async function POST(request: Request, { params }: { params: Promise<{ cod
       return errorResponse(400, 'TOO_LARGE', `Larger than ${MAX_UPLOAD_LABEL}`);
     }
 
+    const minutes = chosenExpiry(new Date(transfer.created_at), new Date(transfer.expires_at));
+    const expires_at = new Date(Date.now() + minutes * 60 * 1000).toISOString();
     const { error: updateError } = await supabase
       .from('transfers')
-      .update({ ready: true, size_bytes: total })
+      .update({ ready: true, size_bytes: total, expires_at })
       .eq('id', transfer.id);
     if (updateError) throw updateError;
 
-    return NextResponse.json({ ok: true });
+    // The code is shown now, so its timer starts now.
+    return NextResponse.json({ ok: true, expires_at });
   } catch (error) {
     reportError('finish upload', error);
     return errorResponse(500, 'INTERNAL_SERVER_ERROR', 'An unexpected error occurred');

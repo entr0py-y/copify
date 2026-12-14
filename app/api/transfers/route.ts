@@ -2,6 +2,7 @@ import { after, NextResponse } from 'next/server';
 import { createAdminClient } from '@/lib/supabase/admin';
 import {
   EXPIRY_MINUTES,
+  UPLOAD_WINDOW_MINUTES,
   FILE_STORAGE_TYPE,
   MEDIA_EXTENSIONS,
   MAX_CONTENT_LENGTH,
@@ -152,7 +153,9 @@ export async function POST(request: Request) {
     after(() => maybeCleanup(supabase));
 
     const senderToken = generateSenderToken();
-    const expires_at = new Date(Date.now() + expiresMinutes * 60 * 1000).toISOString();
+    // Files get an upload deadline first; the chosen timer starts once they're uploaded.
+    const minutes = expiresMinutes + (insert.items ? UPLOAD_WINDOW_MINUTES : 0);
+    const expires_at = new Date(Date.now() + minutes * 60 * 1000).toISOString();
 
     for (const code of await candidateCodes(supabase)) {
       if (await clashesWithPrefix(supabase, code)) continue;

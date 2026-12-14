@@ -157,6 +157,10 @@ if (!SUPABASE_URL || !ANON_KEY) {
   check(uploaded.every(Boolean), 'uploads both files');
   const ready = await api(`/api/transfers/${body.code}/ready`, { method: 'POST', headers: { 'x-sender-token': body.sender_token } });
   check(ready.status === 200, 'marks the transfer ready', JSON.stringify(ready.body));
+  const left = (new Date(ready.body?.expires_at).getTime() - Date.now()) / 60000;
+  check(left > 9.5 && left <= 10, "the code's 10-minute timer starts when the upload is done", String(left));
+  const upfront = (new Date(body.expires_at).getTime() - Date.now()) / 60000;
+  check(upfront > 35, 'until then it only has an upload deadline', String(upfront));
 
   const got = await claim(body.code);
   check(got.body?.items?.length === 2 && got.body?.receipt, 'receives two download links', JSON.stringify(got.body));
