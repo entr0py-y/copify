@@ -1,12 +1,13 @@
 'use client';
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
 import { toPngBlob } from '@/lib/image-prep';
-import { MEDIA_EXTENSIONS, isAllowedMediaType, isVideoType } from '@/lib/limits';
+import { MEDIA_EXTENSIONS, formatBytes, isAllowedMediaType, isVideoType } from '@/lib/limits';
 import { CODE_LENGTHS } from '@/lib/code-generator';
 import { decryptBlob, decryptText, keyFromSecret, type E2EKey } from '@/lib/e2e';
 import type { ClaimResponse } from '@/lib/transfer-types';
 import { FileTile } from './SendSection';
 import { useKeyboardDock } from '@/hooks/useKeyboardDock';
+import { downloadBlob } from '@/lib/download';
 import { parseCopifyLink } from '@/lib/qr-link';
 import { QrScanner } from './QrScanner';
 
@@ -24,7 +25,8 @@ const isCompleteLength = (code: string) => (CODE_LENGTHS as readonly number[]).i
 export function ReceiveSection({ active = true, incoming }: { active?: boolean; incoming?: IncomingLink | null }) {
   const [code, setCode] = useState('');
   const [status, setStatus] = useState<'idle' | 'loading' | 'success' | 'error'>('idle');
-  const [progress, setProgress] = useState<{ done: number; total: number; percent: number | null } | null>(null);
+  // Bytes received so far, out of all the bytes this transfer sends (encrypted sizes included).
+  const [progress, setProgress] = useState<{ received: number; total: number } | null>(null);
   const [result, setResult] = useState<Result | null>(null);
   const [errorMsg, setErrorMsg] = useState('');
   const [notice, setNotice] = useState('');
@@ -100,26 +102,26 @@ export function ReceiveSection({ active = true, incoming }: { active?: boolean; 
       }
 
       // Download each item straight from storage, then confirm so it's deleted.
-      // Big files come in parts: fetch each, decrypt it, and join them.
-      const totalParts = data.items.reduce((sum, item) => sum + item.urls.length, 0);
-      const split = totalParts > data.items.length;
-      let partsDone = 0;
-      setProgress({ done: 0, total: data.items.length, percent: split ? 0 : null });
+      // Big files come in parts: download each, decrypt it, and join them.
+      const totalBytes = data.items.reduce((sum, item) => sum + item.size_bytes, 0);
+      // Bytes from parts already finished, and from the part in progress.
+      let finished = 0;
+      setProgress({ received: 0, total: totalBytes });
       const files: ReceivedFile[] = [];
       for (const [i, item] of data.items.entries()) {
         const type = data.kind === 'image' ? item.mime_type : 'application/octet-stream';
         const pieces: Blob[] = [];
         for (const url of item.urls) {
-          const download = await fetch(url, { cache: 'no-store' });
-          if (!download.ok) throw new Error('Download failed. Check your connection.');
-          const piece = await download.blob();
+          let partBytes = 0;
+          const piece = await downloadBlob(url, (loaded) => {
+            partBytes = loaded;
+            setProgress({ received: finished + loaded, total: totalBytes });
+          });
+          finished += partBytes;
           pieces.push(key && data.encrypted ? await decryptBlob(key.key, piece, type) : piece);
-          partsDone++;
-          if (split) setProgress({ done: i, total: data.items.length, percent: Math.floor((partsDone / totalParts) * 100) });
         }
         const blob = new Blob(pieces, { type });
         files.push({ blob, url: URL.createObjectURL(blob), name: nameFor(item.file_name, type, code, i) });
-        setProgress({ done: i + 1, total: data.items.length, percent: split ? Math.floor((partsDone / totalParts) * 100) : null });
       }
       fetch('/api/receipts', { method: 'POST', headers: { 'x-receipt': data.receipt } }).catch(() => {});
 
@@ -354,13 +356,29 @@ export function ReceiveSection({ active = true, incoming }: { active?: boolean; 
           maxLength={5}
           className="code-input"
         />
-        <p className="hint">
-          {progress
-            ? progress.percent !== null
-              ? `Downloading… ${progress.percent}%`
-              : `Downloading ${Math.min(progress.done + 1, progress.total)} of ${progress.total}…`
-            : 'From your other device'}
-        </p>
+        {progress ? (
+          <div className="upload-progress enter">
+            <div
+              className="upload-track"
+              role="progressbar"
+              aria-label="Download progress"
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={Math.floor((progress.received / Math.max(1, progress.total)) * 100)}
+            >
+              <div
+                className="upload-bar"
+                style={{ transform: `scaleX(${Math.min(1, progress.received / Math.max(1, progress.total))})` }}
+              />
+            </div>
+            <p className="hint">
+              Downloading… {Math.floor((progress.received / Math.max(1, progress.total)) * 100)}% ·{' '}
+              {formatBytes(Math.min(progress.received, progress.total))} of {formatBytes(progress.total)}
+            </p>
+          </div>
+        ) : (
+          <p className="hint">From your other device</p>
+        )}
       </div>
 
       {errorMsg && (
