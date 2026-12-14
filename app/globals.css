@@ -316,7 +316,7 @@ button:disabled {
 
 textarea.field {
   min-height: 180px;
-  resize: vertical;
+  resize: none;
   line-height: 1.55;
 }
 
