@@ -4,6 +4,7 @@ import { toPngBlob } from '@/lib/image-prep';
 import { IMAGE_EXTENSIONS, isAllowedImageType } from '@/lib/limits';
 import { CODE_LENGTHS } from '@/lib/code-generator';
 import { FileTile } from './SendSection';
+import { useKeyboardDock } from '@/hooks/useKeyboardDock';
 
 type Result =
   | { kind: 'text'; text: string }
@@ -19,7 +20,11 @@ export function ReceiveSection({ active = true }: { active?: boolean }) {
   const [errorMsg, setErrorMsg] = useState('');
   const [notice, setNotice] = useState('');
   const inputRef = useRef<HTMLInputElement>(null);
+  const dockRef = useRef<HTMLDivElement>(null);
   const noticeTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+
+  // On phones, keep the code field just above the on-screen keyboard.
+  useKeyboardDock(dockRef, active && status !== 'success');
 
   // Put the cursor in the code field when this tab is opened.
   useEffect(() => {
@@ -213,7 +218,7 @@ export function ReceiveSection({ active = true }: { active?: boolean }) {
 
   return (
     <form className="stack enter" key="form" onSubmit={handleRetrieve} style={{ gap: 20 }}>
-      <div className="stack center" style={{ gap: 12, paddingTop: 8 }}>
+      <div ref={dockRef} className="stack center" style={{ gap: 12, paddingTop: 8 }}>
         <label htmlFor="code-input" className="eyebrow">
           Enter code
         </label>
