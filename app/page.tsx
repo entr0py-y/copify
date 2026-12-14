@@ -1,6 +1,7 @@
 import type { CSSProperties } from 'react';
 import { HomeClient } from '@/components/HomeClient';
 import { Backdrop } from '@/components/Backdrop';
+import { Logo } from '@/components/Logo';
 
 export const dynamic = 'force-dynamic';
 
@@ -11,7 +12,9 @@ export default function Home() {
     <div className="shell">
       <Backdrop />
       <header className="topbar rise">
-        <span className="wordmark">copify</span>
+        <a href="/" className="logo" aria-label="Copify home">
+          <Logo />
+        </a>
         <span className="topbar-note">No account needed</span>
       </header>
 
