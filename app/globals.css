@@ -442,6 +442,7 @@ textarea.field {
   text-align: center;
   text-transform: uppercase;
   color: var(--ink);
+  caret-color: transparent; /* no blinking cursor between the placeholder dots */
   transition: border-color 0.2s;
 }
 
