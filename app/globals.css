@@ -170,7 +170,7 @@ button:disabled {
   transition: transform 0.35s var(--ease);
   width: 100%;
   max-width: 440px;
-  padding: 16px 20px 24px;
+  padding: 20px 24px 26px;
   background: var(--surface);
   border: 1px solid var(--line);
   border-radius: 22px;
@@ -396,6 +396,31 @@ button:disabled {
   padding: 0 18px;
   font-size: 13px;
   border-radius: 7px;
+}
+
+/* Quiet text tabs with a short underline: a choice inside the main switch. */
+.seg--tabs {
+  padding: 0;
+  background: transparent;
+  border-radius: 0;
+  box-shadow: inset 0 -1px 0 var(--line);
+}
+
+.seg--tabs .seg-indicator {
+  top: auto;
+  bottom: 0;
+  left: 0;
+  height: 2px;
+  width: calc(100% / var(--n));
+  transform: translateX(calc(var(--i) * 100%)) scaleX(0.34);
+  background: var(--ink);
+  border-radius: 1px;
+  box-shadow: none;
+}
+
+.seg--tabs .seg-option {
+  height: 40px;
+  border-radius: 0;
 }
 
 /* ── Fields ───────────────────────────────────────────── */
@@ -789,16 +814,33 @@ textarea.field {
 
 .options {
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px 16px;
+  flex-direction: column;
 }
 
-.option {
+/* Each setting is a row: label on the left, control on the right. */
+.option,
+.options .switch {
   display: flex;
   align-items: center;
-  gap: 10px;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 48px;
+  padding: 6px 0;
+  border-top: 1px solid var(--line);
+}
+
+.options > :last-child {
+  border-bottom: 1px solid var(--line);
+}
+
+.option .seg--sm {
+  align-self: center;
+}
+
+.options .switch {
+  flex-direction: row-reverse;
+  width: 100%;
+  text-align: left;
 }
 
 .options .seg--sm .seg-option {
@@ -952,6 +994,12 @@ textarea.field {
 .btn-primary {
   background: var(--ink);
   color: var(--paper);
+}
+
+.btn-primary:disabled {
+  opacity: 1;
+  background: var(--beige);
+  color: var(--muted);
 }
 
 .btn-primary:hover:not(:disabled) {
@@ -1264,6 +1312,13 @@ textarea.field {
   display: none;
 }
 
+/* Only the text box and drop zone give way; controls keep their size. */
+.card .btn,
+.card .seg,
+.card .options {
+  flex-shrink: 0;
+}
+
 textarea.field {
   flex: 0 1 180px;
   min-height: 92px;
@@ -1288,11 +1343,8 @@ textarea.field {
     padding: 0 16px;
   }
   .card {
-    padding: 12px 14px 18px;
+    padding: 16px 18px 20px;
     border-radius: 20px;
-  }
-  .options {
-    gap: 8px 12px;
   }
   .option {
     gap: 8px;
@@ -1317,10 +1369,10 @@ textarea.field {
     margin-top: 8px;
   }
   .pane {
-    padding-top: 16px;
+    padding-top: 20px;
   }
   .card .stack {
-    gap: 12px;
+    gap: 16px;
   }
   .thumbs--one .thumb,
   .thumbs--one .thumb img,
@@ -1359,13 +1411,39 @@ textarea.field {
   .seg-option {
     height: 36px;
   }
+  .card {
+    padding: 14px 16px 16px;
+  }
+  .pane {
+    padding-top: 14px;
+  }
+  .card .stack {
+    gap: 12px;
+  }
+  .seg--tabs .seg-option {
+    height: 34px;
+  }
+  .option,
+  .options .switch {
+    min-height: 40px;
+    padding: 3px 0;
+  }
+  .bridge-icon {
+    display: none;
+  }
   .dropzone {
-    min-height: 100px;
+    min-height: 86px;
   }
   .dropzone-icon {
     width: 32px;
     height: 32px;
     margin-bottom: 2px;
+  }
+}
+
+@media (max-height: 600px) {
+  .dropzone-icon {
+    display: none;
   }
 }
 

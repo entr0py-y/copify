@@ -11,6 +11,7 @@ export function Segmented<T extends string>({
   onChange,
   label,
   size = 'md',
+  variant = 'pill',
   disabled = false,
 }: {
   options: readonly Option<T>[];
@@ -18,6 +19,8 @@ export function Segmented<T extends string>({
   onChange: (value: T) => void;
   label: string;
   size?: 'md' | 'sm';
+  /** tabs: quiet text tabs with an underline, for a choice inside another. */
+  variant?: 'pill' | 'tabs';
   disabled?: boolean;
 }) {
   const index = Math.max(
@@ -27,7 +30,7 @@ export function Segmented<T extends string>({
 
   return (
     <div
-      className={`seg${size === 'sm' ? ' seg--sm' : ''}`}
+      className={`seg${size === 'sm' ? ' seg--sm' : ''}${variant === 'tabs' ? ' seg--tabs' : ''}`}
       role="radiogroup"
       aria-label={label}
       style={{ '--n': options.length, '--i': index } as CSSProperties}

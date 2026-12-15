@@ -409,7 +409,7 @@ export function SendSection({ shared }: { shared?: SharedPayload | null }) {
               clearError();
             }}
             label="What to send"
-            size="sm"
+            variant="tabs"
             disabled={phase === 'creating'}
           />
 
