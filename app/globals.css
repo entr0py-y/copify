@@ -1393,6 +1393,76 @@ textarea.field {
   }
 }
 
+/* Phones (680–960px tall): spacing and control heights scale with the
+   screen's height, so the main button stays on screen without scrolling. */
+@media (max-height: 960px) {
+  .stage {
+    gap: clamp(12px, 2.4vh, 20px);
+    gap: clamp(12px, 2.4dvh, 20px);
+  }
+  .headline {
+    font-size: clamp(26px, 4.4vh, 46px);
+    font-size: clamp(26px, 4.4dvh, 46px);
+  }
+  .card {
+    padding-top: clamp(14px, 2.2dvh, 20px);
+    padding-bottom: clamp(16px, 2.6dvh, 26px);
+  }
+  .pane {
+    padding-top: clamp(12px, 2.2vh, 20px);
+    padding-top: clamp(12px, 2.2dvh, 20px);
+  }
+  .card .stack {
+    gap: clamp(10px, 1.8vh, 16px);
+    gap: clamp(10px, 1.8dvh, 16px);
+  }
+  .seg-option {
+    height: clamp(34px, 5.2dvh, 40px);
+  }
+  .seg--tabs .seg-option {
+    height: clamp(32px, 4.8dvh, 40px);
+  }
+  .option,
+  .options .switch {
+    min-height: clamp(38px, 5.8dvh, 48px);
+    padding: 3px 0;
+  }
+  .btn {
+    height: clamp(44px, 6.4dvh, 48px);
+  }
+  textarea.field {
+    min-height: clamp(64px, 11dvh, 92px);
+  }
+  .dropzone {
+    min-height: clamp(84px, 13dvh, 116px);
+  }
+}
+
+/* On phones the lede is the first thing to go when height runs short. */
+@media (max-height: 800px) and (max-width: 600px) {
+  .lede,
+  .foot {
+    display: none;
+  }
+}
+
+/* Narrow phones: slightly smaller text in the card. */
+@media (max-width: 420px) {
+  .seg-option {
+    font-size: 13.5px;
+  }
+  .option-label,
+  .options .switch {
+    font-size: 13px;
+  }
+  .dropzone-title {
+    font-size: 14px;
+  }
+  .dropzone-sub {
+    font-size: 12px;
+  }
+}
+
 @media (max-height: 680px) {
   .stage {
     gap: 14px;
