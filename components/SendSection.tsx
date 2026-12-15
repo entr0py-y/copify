@@ -38,6 +38,12 @@ const EXPIRY = [
   { value: '60', label: '1 hour' },
 ] as const;
 
+const RECIPIENTS = [
+  { value: 'one', label: '1 person' },
+  { value: 'many', label: 'Many' },
+] as const;
+type Recipients = (typeof RECIPIENTS)[number]['value'];
+
 /** Content shared into Copify from another app (see the share target). */
 export type SharedPayload = { id: number; text?: string; files?: File[] };
 
@@ -48,6 +54,7 @@ type Transfer = {
   expires_at: string;
   sender_token: string;
   kind: TransferMode;
+  multi: boolean; // anyone with the code can receive it until it expires
   count: number;
   parts: number; // uploads in all; more than count when big files are split
   totalSeconds: number;
@@ -66,6 +73,7 @@ export function SendSection({ shared }: { shared?: SharedPayload | null }) {
   const [docs, setDocs] = useState<File[]>([]);
   const [previews, setPreviews] = useState<string[]>([]);
   const [expiry, setExpiry] = useState<ExpiryMinutes>(EXPIRY_MINUTES);
+  const [recipients, setRecipients] = useState<Recipients>('one');
   const [encrypt, setEncrypt] = useState(false);
   const [canEncrypt, setCanEncrypt] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
@@ -172,7 +180,11 @@ export function SendSection({ shared }: { shared?: SharedPayload | null }) {
 
     try {
       const key: E2EKey | null = encrypt && canEncrypt ? await createKey() : null;
-      const base = { expires_minutes: expiry, ...(key ? { encrypted: true, key_hash: key.hash } : {}) };
+      const base = {
+        expires_minutes: expiry,
+        multi: recipients === 'many',
+        ...(key ? { encrypted: true, key_hash: key.hash } : {}),
+      };
       let body: CreateRequest;
       let parts: Part[] = [];
       let prepared: Prepared[] = [];
@@ -225,6 +237,7 @@ export function SendSection({ shared }: { shared?: SharedPayload | null }) {
         expires_at: data.expires_at,
         sender_token: data.sender_token,
         kind: mode,
+        multi: recipients === 'many',
         count: mode === 'text' ? 1 : prepared.length,
         parts: parts.length,
         totalSeconds: Math.max(1, Math.round((new Date(data.expires_at).getTime() - Date.now()) / 1000)),
@@ -538,6 +551,17 @@ export function SendSection({ shared }: { shared?: SharedPayload | null }) {
 
           <div className="options">
             <div className="option">
+              <span className="option-label">For</span>
+              <Segmented
+                options={RECIPIENTS}
+                value={recipients}
+                onChange={setRecipients}
+                label="How many people can receive it"
+                size="sm"
+                disabled={phase === 'creating'}
+              />
+            </div>
+            <div className="option">
               <span className="option-label">Expires</span>
               <Segmented
                 options={EXPIRY}
@@ -643,7 +667,7 @@ export function SendSection({ shared }: { shared?: SharedPayload | null }) {
                 : transfer.count > 1
                   ? `Uploading ${Math.min(uploaded + 1, transfer.count)} of ${transfer.count}…`
                   : `Uploading ${noun}…`
-              : `${formatSeconds(secondsLeft, transfer.totalSeconds)} left · works once`}
+              : `${formatSeconds(secondsLeft, transfer.totalSeconds)} left · ${transfer.multi ? 'works for anyone with the code' : 'works once'}`}
           </p>
 
           <button className="link" onClick={cancel}>

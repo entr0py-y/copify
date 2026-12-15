@@ -29,13 +29,22 @@ export type ItemDeclaration = {
 };
 
 export type CreateRequest =
-  | { kind: 'text'; content: string; expires_minutes?: ExpiryMinutes; encrypted?: boolean; key_hash?: string }
+  | {
+      kind: 'text';
+      content: string;
+      expires_minutes?: ExpiryMinutes;
+      encrypted?: boolean;
+      key_hash?: string;
+      /** True: anyone with the code can receive it until it expires. Default: one receiver. */
+      multi?: boolean;
+    }
   | {
       kind: 'image' | 'file';
       items: ItemDeclaration[];
       expires_minutes?: ExpiryMinutes;
       encrypted?: boolean;
       key_hash?: string;
+      multi?: boolean;
     };
 
 export type CreateResponse = {

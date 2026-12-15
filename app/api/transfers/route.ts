@@ -39,6 +39,8 @@ type Insert = {
   ready: boolean;
   encrypted: boolean;
   key_hash: string | null;
+  /** Several people can receive it until it expires, instead of only one. */
+  multi_use: boolean;
 };
 
 class BadRequest extends Error {
@@ -114,7 +116,7 @@ function parseBody(body: Record<string, unknown>): { insert: Insert; expiresMinu
   const encrypted = body.encrypted === true;
   const keyHash = typeof body.key_hash === 'string' ? body.key_hash : null;
   if (encrypted && (!keyHash || !KEY_HASH.test(keyHash))) throw new BadRequest('INVALID_KEY', 'Encrypted transfers need a key hash');
-  const base = { encrypted, key_hash: encrypted ? keyHash : null };
+  const base = { encrypted, key_hash: encrypted ? keyHash : null, multi_use: body.multi === true };
 
   const kind = body.kind ?? 'text';
   if (kind === 'text') {

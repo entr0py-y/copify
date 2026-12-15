@@ -24,6 +24,7 @@ type ClaimedRow = {
   file_name: string | null;
   items: StoredItem[] | null;
   encrypted: boolean;
+  multi_use: boolean;
 };
 
 const noStore = { 'Cache-Control': 'no-store' };
@@ -78,13 +79,16 @@ export async function POST(request: Request, { params }: { params: Promise<{ cod
     };
 
     // The receiver sends this back once it has everything, and the files are
-    // deleted straight away.
+    // deleted straight away. A transfer many people can receive keeps its
+    // files until it expires, so no receipt is kept for it.
     const receipt = generateSenderToken();
-    const { error: receiptError } = await supabase
-      .from('transfers')
-      .update({ receipt_hash: hashSenderToken(receipt) })
-      .eq('id', claimed.id);
-    if (receiptError) throw receiptError;
+    if (!claimed.multi_use) {
+      const { error: receiptError } = await supabase
+        .from('transfers')
+        .update({ receipt_hash: hashSenderToken(receipt) })
+        .eq('id', claimed.id);
+      if (receiptError) throw receiptError;
+    }
 
     const body: ClaimResponse = {
       kind: claimed.kind,
