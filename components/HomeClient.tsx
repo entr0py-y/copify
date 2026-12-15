@@ -1,15 +1,18 @@
 'use client';
-import { useEffect, useState, type CSSProperties } from 'react';
+import { useCallback, useEffect, useState, type CSSProperties } from 'react';
 import { SendSection, type SharedPayload } from './SendSection';
 import { ReceiveSection, type IncomingLink } from './ReceiveSection';
+import { BridgeSection, type IncomingBridge } from './BridgeSection';
 import { Segmented } from './Segmented';
 import { isValidCodeFormat } from '@/lib/code-generator';
+import { isValidRoomId } from '@/lib/bridge-protocol';
 
-type Tab = 'send' | 'receive';
+type Tab = 'send' | 'receive' | 'wifi';
 
 const TABS = [
   { value: 'send', label: 'Send' },
   { value: 'receive', label: 'Receive' },
+  { value: 'wifi', label: 'Wi-Fi' },
 ] as const;
 
 /** Reads files and text that the service worker saved from a share (see public/sw.js). */
@@ -35,6 +38,12 @@ export function HomeClient() {
   const [tab, setTab] = useState<Tab>('send');
   const [incoming, setIncoming] = useState<IncomingLink | null>(null);
   const [shared, setShared] = useState<SharedPayload | null>(null);
+  const [bridge, setBridge] = useState<IncomingBridge | null>(null);
+
+  const openBridge = useCallback((room: string) => {
+    setTab('wifi');
+    setBridge({ id: Date.now(), room });
+  }, []);
 
   // Links, QR codes and shares arrive as URL parameters. Act on them once,
   // then clear the address bar so a reload doesn't repeat them.
@@ -44,10 +53,13 @@ export function HomeClient() {
     const secret = new URLSearchParams(url.hash.slice(1)).get('k');
     const sharedText = url.searchParams.get('text');
     const fromShare = url.searchParams.has('share');
-    if (!code && !sharedText && !fromShare) return;
+    const room = url.searchParams.get('b') ?? '';
+    if (!code && !sharedText && !fromShare && !room) return;
     window.history.replaceState(null, '', '/');
 
-    if (code && isValidCodeFormat(code)) {
+    if (room && isValidRoomId(room)) {
+      openBridge(room);
+    } else if (code && isValidCodeFormat(code)) {
       setTab('receive');
       setIncoming({ id: Date.now(), code, secret });
     } else if (fromShare) {
@@ -57,7 +69,7 @@ export function HomeClient() {
     } else if (sharedText) {
       setShared({ id: Date.now(), text: sharedText });
     }
-  }, []);
+  }, [openBridge]);
 
   return (
     <section className="card rise" style={{ '--d': '160ms' } as CSSProperties} aria-label="Copify">
@@ -68,7 +80,10 @@ export function HomeClient() {
         <SendSection shared={shared} />
       </div>
       <div className="pane" hidden={tab !== 'receive'}>
-        <ReceiveSection active={tab === 'receive'} incoming={incoming} />
+        <ReceiveSection active={tab === 'receive'} incoming={incoming} onBridgeLink={openBridge} />
+      </div>
+      <div className="pane" hidden={tab !== 'wifi'}>
+        <BridgeSection active={tab === 'wifi'} incoming={bridge} />
       </div>
     </section>
   );

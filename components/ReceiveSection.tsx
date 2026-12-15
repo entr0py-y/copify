@@ -9,6 +9,7 @@ import { FileTile } from './SendSection';
 import { useKeyboardDock } from '@/hooks/useKeyboardDock';
 import { downloadBlob } from '@/lib/download';
 import { parseCopifyLink } from '@/lib/qr-link';
+import { parseBridgeLink } from '@/lib/bridge-protocol';
 import { QrScanner } from './QrScanner';
 
 /** A code (and maybe an encryption key) that arrived through a link or QR code. */
@@ -22,7 +23,16 @@ type Result =
 
 const isCompleteLength = (code: string) => (CODE_LENGTHS as readonly number[]).includes(code.length);
 
-export function ReceiveSection({ active = true, incoming }: { active?: boolean; incoming?: IncomingLink | null }) {
+export function ReceiveSection({
+  active = true,
+  incoming,
+  onBridgeLink,
+}: {
+  active?: boolean;
+  incoming?: IncomingLink | null;
+  /** A Wi-Fi bridge QR code was scanned here: hand it to the Wi-Fi tab. */
+  onBridgeLink?: (room: string) => void;
+}) {
   const [code, setCode] = useState('');
   const [status, setStatus] = useState<'idle' | 'loading' | 'success' | 'error'>('idle');
   // Bytes received so far, out of all the bytes this transfer sends (encrypted sizes included).
@@ -37,6 +47,8 @@ export function ReceiveSection({ active = true, incoming }: { active?: boolean; 
   const noticeTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   // The code as currently typed, so answers for an older, shorter code can be ignored.
   const typedRef = useRef('');
+  const onBridgeLinkRef = useRef(onBridgeLink);
+  onBridgeLinkRef.current = onBridgeLink;
 
   // On phones, keep the code field just above the on-screen keyboard.
   useKeyboardDock(dockRef, active && status !== 'success' && !scanning);
@@ -144,6 +156,8 @@ export function ReceiveSection({ active = true, incoming }: { active?: boolean; 
   const handleScan = useCallback((text: string) => {
     setScanning(false);
     const parsed = parseCopifyLink(text);
+    const room = parsed ? null : parseBridgeLink(text);
+    if (room && onBridgeLinkRef.current) return onBridgeLinkRef.current(room);
     if (!parsed) {
       setErrorMsg("That QR code isn't a Copify code.");
       setStatus('error');

@@ -8,7 +8,15 @@ type Detector = { detect: (source: CanvasImageSource) => Promise<{ rawValue: str
  * where there is one (Android Chrome); elsewhere (Safari, iOS) loads the small
  * jsQR decoder on demand.
  */
-export function QrScanner({ onResult, onClose }: { onResult: (text: string) => void; onClose: () => void }) {
+export function QrScanner({
+  onResult,
+  onClose,
+  closeLabel = 'Type the code instead',
+}: {
+  onResult: (text: string) => void;
+  onClose: () => void;
+  closeLabel?: string;
+}) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const [error, setError] = useState('');
   const [starting, setStarting] = useState(true);
@@ -110,7 +118,7 @@ export function QrScanner({ onResult, onClose }: { onResult: (text: string) => v
         <p className="hint">Point at the QR code on the other device.</p>
       )}
       <button type="button" className="link" onClick={onClose}>
-        Type the code instead
+        {closeLabel}
       </button>
     </div>
   );

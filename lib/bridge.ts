@@ -1,0 +1,489 @@
+'use client';
+// The Wi-Fi bridge: a direct connection between two browsers on the same
+// network, for sending files both ways.
+//
+// - One device shows a QR code holding a random room id; the other scans it.
+// - The two exchange a WebRTC offer and answer through a Supabase Realtime
+//   broadcast channel named after the room. That needs the internet for a
+//   moment, and only carries connection details, never files.
+// - The peer connection has no STUN or TURN servers, and every ICE candidate
+//   that isn't on the local network is removed (lanOnlySdp), so the devices
+//   can only reach each other over the shared Wi-Fi. File bytes go straight
+//   between them, encrypted by WebRTC (DTLS).
+
+import type { SupabaseClient, RealtimeChannel } from '@supabase/supabase-js';
+import { cleanFileName } from './limits';
+import { chunkSize, lanOnlySdp, parseBridgeMessage, type BridgeMessage } from './bridge-protocol';
+
+export type BridgeStatus = 'signaling' | 'connecting' | 'connected' | 'closed' | 'failed';
+
+export type BridgeTransfer = {
+  id: string;
+  direction: 'out' | 'in';
+  name: string;
+  size: number;
+  done: number; // bytes sent or received so far
+  status: 'queued' | 'sending' | 'sent' | 'delivered' | 'receiving' | 'received' | 'failed';
+  blob?: Blob; // received files
+};
+
+export type BridgeCallbacks = {
+  onStatus: (status: BridgeStatus, message?: string) => void;
+  onTransfer: (transfer: BridgeTransfer) => void;
+};
+
+const SIGNAL_TIMEOUT_MS = 10_000; // to join the Realtime channel
+const WAIT_FOR_SCAN_MS = 10 * 60_000; // how long a QR code stays up
+const CONNECT_TIMEOUT_MS = 25_000; // from scan to an open data channel
+const RESEND_MS = 1500; // repeat join and answer messages until they get through
+const ICE_GATHER_MS = 4000;
+const READ_SLICE = 1024 * 1024; // bytes read from a file at a time
+const BUFFER_HIGH = 4 * 1024 * 1024; // pause sending above this much queued
+const BUFFER_LOW = 1024 * 1024;
+const FLUSH_BYTES = 16 * 1024 * 1024; // received bytes gathered into a Blob, which the browser can keep on disk
+const PROGRESS_MS = 120;
+
+const NOT_SAME_WIFI =
+  "Couldn't reach the other device. Both need to be on the same Wi-Fi (guest and public networks often block this).";
+const NO_HOST = "Couldn't find the other device. Show a fresh QR code there and scan it again.";
+const NEEDS_INTERNET = 'Connecting needs the internet for a moment. Your files then go only over Wi-Fi.';
+
+/** Types that could run as a page if opened are kept as plain bytes. */
+function safeType(type: string): string {
+  if (!/^[\w.+-]+\/[\w.+-]+$/.test(type) || /html|xml|svg|javascript|ecmascript/i.test(type)) {
+    return 'application/octet-stream';
+  }
+  return type;
+}
+
+function randomId(): string {
+  return Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+function waitForIce(pc: RTCPeerConnection): Promise<void> {
+  if (pc.iceGatheringState === 'complete') return Promise.resolve();
+  return new Promise((resolve) => {
+    const done = () => {
+      clearTimeout(timer);
+      pc.removeEventListener('icegatheringstatechange', check);
+      resolve();
+    };
+    const check = () => pc.iceGatheringState === 'complete' && done();
+    const timer = setTimeout(done, ICE_GATHER_MS);
+    pc.addEventListener('icegatheringstatechange', check);
+  });
+}
+
+type Incoming = {
+  id: string;
+  name: string;
+  size: number;
+  type: string;
+  received: number;
+  parts: Blob[];
+  pending: ArrayBuffer[];
+  pendingBytes: number;
+  lastEmit: number;
+};
+
+export class Bridge {
+  private readonly me = randomId();
+  private client: SupabaseClient | null = null;
+  private channel: RealtimeChannel | null = null;
+  private pc: RTCPeerConnection | null = null;
+  private dc: RTCDataChannel | null = null;
+  private timers = new Set<ReturnType<typeof setTimeout>>();
+  private intervals = new Set<ReturnType<typeof setInterval>>();
+  private status: BridgeStatus = 'signaling';
+  private queue: { id: string; file: File }[] = [];
+  private sent = new Map<string, File>(); // sent files awaiting the receiver's 'got'
+  private pumping = false;
+  private incoming: Incoming | null = null;
+
+  private constructor(
+    private readonly roomId: string,
+    private readonly role: 'host' | 'guest',
+    private readonly cb: BridgeCallbacks
+  ) {}
+
+  /** Shows-the-QR side: waits in the room for the other device to scan. */
+  static host(roomId: string, cb: BridgeCallbacks): Bridge {
+    const b = new Bridge(roomId, 'host', cb);
+    b.start();
+    return b;
+  }
+
+  /** Scanning side: joins the room from the QR code. */
+  static join(roomId: string, cb: BridgeCallbacks): Bridge {
+    const b = new Bridge(roomId, 'guest', cb);
+    b.start();
+    return b;
+  }
+
+  get isOpen(): boolean {
+    return this.status === 'connected' && this.dc?.readyState === 'open';
+  }
+
+  sendFiles(files: File[]): void {
+    for (const file of files) {
+      const id = randomId();
+      this.queue.push({ id, file });
+      this.cb.onTransfer({ id, direction: 'out', name: file.name, size: file.size, done: 0, status: 'queued' });
+    }
+    void this.pump();
+  }
+
+  /** Ends the connection. Without a message it was the user's choice. */
+  close(message?: string): void {
+    if (this.status === 'closed' || this.status === 'failed') return;
+    const wasConnected = this.status === 'connected';
+    if (this.dc?.readyState === 'open') {
+      try {
+        this.dc.send(JSON.stringify({ t: 'bye' } satisfies BridgeMessage));
+      } catch {
+        // already going
+      }
+    }
+    this.teardown();
+    this.setStatus(wasConnected || !message ? 'closed' : 'failed', message);
+  }
+
+  // ── Setup ──────────────────────────────────────────────
+
+  private async start() {
+    try {
+      await this.openChannel();
+    } catch {
+      return this.fail(NEEDS_INTERNET);
+    }
+    if (this.status !== 'signaling') return;
+
+    if (this.role === 'host') {
+      this.after(WAIT_FOR_SCAN_MS, () => this.status === 'signaling' && this.fail('The QR code expired. Show a new one.'));
+    } else {
+      this.setStatus('connecting');
+      this.after(CONNECT_TIMEOUT_MS, () => this.status !== 'connected' && this.fail(this.pc ? NOT_SAME_WIFI : NO_HOST));
+      this.repeat(() => !this.pc && this.signal('join', { from: this.me }));
+    }
+  }
+
+  private async openChannel() {
+    const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
+    const key = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+    if (!url || !key) throw new Error('Supabase is not configured');
+    const { createClient } = await import('@supabase/supabase-js');
+    this.client = createClient(url, key, {
+      auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
+    });
+    const channel = this.client.channel(`bridge:${this.roomId}`, { config: { broadcast: { self: false } } });
+    this.channel = channel;
+
+    if (this.role === 'host') {
+      channel.on('broadcast', { event: 'join' }, ({ payload }) => this.onJoin(payload));
+      channel.on('broadcast', { event: 'answer' }, ({ payload }) => this.onAnswer(payload));
+    } else {
+      channel.on('broadcast', { event: 'offer' }, ({ payload }) => this.onOffer(payload));
+    }
+
+    await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('timeout')), SIGNAL_TIMEOUT_MS);
+      channel.subscribe((state) => {
+        if (state === 'SUBSCRIBED') {
+          clearTimeout(timer);
+          resolve();
+        } else if (state === 'CHANNEL_ERROR' || state === 'TIMED_OUT') {
+          clearTimeout(timer);
+          reject(new Error(state));
+        }
+      });
+    });
+  }
+
+  private signal(event: string, payload: Record<string, unknown>) {
+    void this.channel?.send({ type: 'broadcast', event, payload });
+  }
+
+  // Host: the first device to scan becomes the peer; everyone after is ignored.
+  private peerId: string | null = null;
+  private offerSdp: string | null = null;
+  private answered = false;
+
+  private async onJoin(payload: { from?: unknown }) {
+    if (typeof payload?.from !== 'string') return;
+    if (this.peerId) {
+      // Our offer may have been lost: send it again.
+      if (payload.from === this.peerId && this.offerSdp) this.signal('offer', { to: this.peerId, sdp: this.offerSdp });
+      return;
+    }
+    this.peerId = payload.from;
+    this.setStatus('connecting');
+    this.after(CONNECT_TIMEOUT_MS, () => this.status !== 'connected' && this.fail(NOT_SAME_WIFI));
+
+    try {
+      const pc = this.createPeer();
+      this.attachChannel(pc.createDataChannel('copify', { ordered: true }));
+      await pc.setLocalDescription(await pc.createOffer());
+      await waitForIce(pc);
+    } catch {
+      return this.fail(NOT_SAME_WIFI);
+    }
+    if (this.status !== 'connecting') return;
+    this.offerSdp = lanOnlySdp(this.pc!.localDescription!.sdp);
+    this.signal('offer', { to: this.peerId, sdp: this.offerSdp });
+  }
+
+  private async onAnswer(payload: { from?: unknown; sdp?: unknown }) {
+    if (this.answered || payload?.from !== this.peerId || typeof payload.sdp !== 'string' || !this.pc) return;
+    this.answered = true;
+    try {
+      await this.pc.setRemoteDescription({ type: 'answer', sdp: lanOnlySdp(payload.sdp) });
+    } catch {
+      this.fail(NOT_SAME_WIFI);
+    }
+  }
+
+  // Guest
+  private async onOffer(payload: { to?: unknown; sdp?: unknown }) {
+    if (payload?.to !== this.me || typeof payload.sdp !== 'string' || this.pc) return;
+    const pc = this.createPeer();
+    pc.ondatachannel = (e) => this.attachChannel(e.channel);
+    try {
+      await pc.setRemoteDescription({ type: 'offer', sdp: lanOnlySdp(payload.sdp) });
+      await pc.setLocalDescription(await pc.createAnswer());
+      await waitForIce(pc);
+    } catch {
+      return this.fail(NOT_SAME_WIFI);
+    }
+    if (this.status !== 'connecting') return;
+    const sdp = lanOnlySdp(pc.localDescription!.sdp);
+    // Repeat until connected, in case a broadcast is lost.
+    this.repeat(() => this.status === 'connecting' && this.signal('answer', { from: this.me, sdp }));
+  }
+
+  private createPeer(): RTCPeerConnection {
+    // No ICE servers: only addresses on this network are ever tried.
+    const pc = new RTCPeerConnection({ iceServers: [] });
+    this.pc = pc;
+    let lostTimer: ReturnType<typeof setTimeout> | undefined;
+    pc.onconnectionstatechange = () => {
+      const state = pc.connectionState;
+      if (state === 'failed') {
+        this.status === 'connected' ? this.close('Lost the connection to the other device.') : this.fail(NOT_SAME_WIFI);
+      } else if (state === 'disconnected' && this.status === 'connected') {
+        // Often comes back on its own after a Wi-Fi blip.
+        lostTimer = this.after(6000, () => pc.connectionState !== 'connected' && this.close('Lost the connection to the other device.'));
+      } else if (state === 'connected' && lostTimer) {
+        clearTimeout(lostTimer);
+        this.timers.delete(lostTimer);
+      }
+    };
+    return pc;
+  }
+
+  private attachChannel(dc: RTCDataChannel) {
+    this.dc = dc;
+    dc.binaryType = 'arraybuffer';
+    dc.bufferedAmountLowThreshold = BUFFER_LOW;
+    dc.onopen = () => {
+      this.setStatus('connected');
+      this.stopSignaling();
+      void this.pump();
+    };
+    dc.onclose = () => {
+      if (this.status === 'connected') this.close('The other device disconnected.');
+    };
+    dc.onmessage = (e) => this.onMessage(e.data);
+  }
+
+  // ── Sending ────────────────────────────────────────────
+
+  private async pump() {
+    if (this.pumping) return;
+    this.pumping = true;
+    try {
+      while (this.queue.length && this.isOpen) {
+        await this.sendOne(this.queue.shift()!);
+      }
+    } finally {
+      this.pumping = false;
+    }
+  }
+
+  private async sendOne({ id, file }: { id: string; file: File }) {
+    const dc = this.dc!;
+    const step = chunkSize(this.pc?.sctp?.maxMessageSize);
+    const send = (m: BridgeMessage) => dc.send(JSON.stringify(m));
+    send({ t: 'file', id, name: file.name, size: file.size, type: file.type });
+    this.emitOut(id, file, 0, 'sending');
+
+    let last = 0;
+    try {
+      for (let offset = 0; offset < file.size; offset += READ_SLICE) {
+        const bytes = new Uint8Array(await file.slice(offset, offset + READ_SLICE).arrayBuffer());
+        for (let i = 0; i < bytes.length; i += step) {
+          if (dc.bufferedAmount > BUFFER_HIGH) await this.drained(dc);
+          if (dc.readyState !== 'open') throw new Error('closed');
+          dc.send(bytes.slice(i, i + step));
+        }
+        const now = Date.now();
+        if (now - last > PROGRESS_MS) {
+          last = now;
+          this.emitOut(id, file, Math.max(0, offset + bytes.length - dc.bufferedAmount), 'sending');
+        }
+      }
+      send({ t: 'done', id });
+      this.sent.set(id, file);
+      this.emitOut(id, file, file.size, 'sent');
+    } catch {
+      // Unreadable file or a closed channel. A short file fails on the receiving side too.
+      if (dc.readyState === 'open') send({ t: 'done', id });
+      this.emitOut(id, file, 0, 'failed');
+    }
+  }
+
+  private drained(dc: RTCDataChannel): Promise<void> {
+    return new Promise((resolve) => {
+      const done = () => {
+        dc.removeEventListener('bufferedamountlow', done);
+        dc.removeEventListener('close', done);
+        resolve();
+      };
+      dc.addEventListener('bufferedamountlow', done);
+      dc.addEventListener('close', done);
+    });
+  }
+
+  private emitOut(id: string, file: File, done: number, status: BridgeTransfer['status']) {
+    this.cb.onTransfer({ id, direction: 'out', name: file.name, size: file.size, done, status });
+  }
+
+  // ── Receiving ──────────────────────────────────────────
+
+  private onMessage(data: unknown) {
+    if (data instanceof ArrayBuffer) return this.onBytes(data);
+    if (typeof data !== 'string') return;
+    const m = parseBridgeMessage(data);
+    if (!m) return;
+
+    if (m.t === 'bye') return this.close('The other device disconnected.');
+    if (m.t === 'got') {
+      const file = this.sent.get(m.id);
+      if (file) {
+        this.sent.delete(m.id);
+        this.emitOut(m.id, file, file.size, 'delivered');
+      }
+      return;
+    }
+
+    if (m.t === 'file') {
+      if (this.incoming) this.emitIn(this.incoming, 'failed');
+      this.incoming = {
+        id: m.id,
+        name: cleanFileName(m.name) || 'file',
+        size: m.size,
+        type: safeType(m.type),
+        received: 0,
+        parts: [],
+        pending: [],
+        pendingBytes: 0,
+        lastEmit: 0,
+      };
+      this.emitIn(this.incoming, 'receiving');
+      if (m.size === 0) return; // 'done' follows straight away
+    }
+
+    if (m.t === 'done') {
+      const f = this.incoming;
+      if (!f || f.id !== m.id) return;
+      this.incoming = null;
+      this.flush(f);
+      if (f.received !== f.size) return this.emitIn(f, 'failed');
+      const blob = new Blob(f.parts, { type: f.type });
+      this.emitIn(f, 'received', blob);
+      this.dc?.send(JSON.stringify({ t: 'got', id: f.id } satisfies BridgeMessage));
+    }
+  }
+
+  private onBytes(buf: ArrayBuffer) {
+    const f = this.incoming;
+    if (!f) return;
+    f.pending.push(buf);
+    f.pendingBytes += buf.byteLength;
+    f.received += buf.byteLength;
+    if (f.pendingBytes >= FLUSH_BYTES) this.flush(f);
+    const now = Date.now();
+    if (now - f.lastEmit > PROGRESS_MS) {
+      f.lastEmit = now;
+      this.emitIn(f, 'receiving');
+    }
+  }
+
+  private flush(f: Incoming) {
+    if (!f.pending.length) return;
+    f.parts.push(new Blob(f.pending));
+    f.pending = [];
+    f.pendingBytes = 0;
+  }
+
+  private emitIn(f: Incoming, status: BridgeTransfer['status'], blob?: Blob) {
+    this.cb.onTransfer({ id: f.id, direction: 'in', name: f.name, size: f.size, done: f.received, status, blob });
+  }
+
+  // ── Plumbing ───────────────────────────────────────────
+
+  private setStatus(status: BridgeStatus, message?: string) {
+    this.status = status;
+    this.cb.onStatus(status, message);
+  }
+
+  private fail(message: string) {
+    if (this.status === 'closed' || this.status === 'failed') return;
+    if (this.status === 'connected') return this.close(message);
+    this.teardown();
+    this.setStatus('failed', message);
+  }
+
+  private after(ms: number, fn: () => void) {
+    const t = setTimeout(() => {
+      this.timers.delete(t);
+      fn();
+    }, ms);
+    this.timers.add(t);
+    return t;
+  }
+
+  private repeat(fn: () => void) {
+    fn();
+    const i = setInterval(fn, RESEND_MS);
+    this.intervals.add(i);
+  }
+
+  private stopSignaling() {
+    this.intervals.forEach(clearInterval);
+    this.intervals.clear();
+    const client = this.client;
+    this.client = null;
+    this.channel = null;
+    if (client) void client.removeAllChannels().finally(() => client.realtime.disconnect());
+  }
+
+  private teardown() {
+    this.timers.forEach(clearTimeout);
+    this.timers.clear();
+    this.stopSignaling();
+    if (this.dc) {
+      this.dc.onclose = null;
+      this.dc.onmessage = null;
+      this.dc.close();
+    }
+    if (this.pc) {
+      this.pc.onconnectionstatechange = null;
+      this.pc.close();
+    }
+    this.dc = null;
+    this.pc = null;
+    if (this.incoming) this.emitIn(this.incoming, 'failed');
+    this.incoming = null;
+    for (const job of this.queue.splice(0)) this.emitOut(job.id, job.file, 0, 'failed');
+  }
+}
