@@ -17,6 +17,7 @@ export function BridgeSection({ active, incoming }: { active: boolean; incoming?
   const [phase, setPhase] = useState<Phase>('idle');
   const [room, setRoom] = useState('');
   const [message, setMessage] = useState('');
+  const [detail, setDetail] = useState('');
   const [rows, setRows] = useState<Row[]>([]);
   const [canScan, setCanScan] = useState(false);
   const [dragging, setDragging] = useState(false);
@@ -84,7 +85,7 @@ export function BridgeSection({ active, incoming }: { active: boolean; incoming?
     });
   }, []);
 
-  const onStatus = useCallback((status: BridgeStatus, msg?: string) => {
+  const onStatus = useCallback((status: BridgeStatus, msg?: string, info?: string) => {
     if (status === 'connecting') setPhase('connecting');
     else if (status === 'connected') {
       setPhase('connected');
@@ -92,6 +93,7 @@ export function BridgeSection({ active, incoming }: { active: boolean; incoming?
     } else if (status === 'closed' || status === 'failed') {
       bridgeRef.current = null;
       setMessage(msg ?? '');
+      setDetail(info ?? '');
       setPhase(msg || rowsRef.current.length ? 'ended' : 'idle');
     }
   }, []);
@@ -105,6 +107,7 @@ export function BridgeSection({ active, incoming }: { active: boolean; incoming?
     bridgeRef.current?.close();
     clearRows();
     setMessage('');
+    setDetail('');
     const id = createRoomId();
     setRoom(id);
     setPhase('hosting');
@@ -117,6 +120,7 @@ export function BridgeSection({ active, incoming }: { active: boolean; incoming?
       rowsRef.current.forEach((r) => r.url && URL.revokeObjectURL(r.url));
       setRows([]);
       setMessage('');
+      setDetail('');
       setPhase('connecting');
       bridgeRef.current = Bridge.join(id, { onStatus, onTransfer });
     },
@@ -143,12 +147,14 @@ export function BridgeSection({ active, incoming }: { active: boolean; incoming?
     bridgeRef.current?.close();
     bridgeRef.current = null;
     setMessage('');
+    setDetail('');
     setPhase(rowsRef.current.length ? 'ended' : 'idle');
   };
 
   const startOver = () => {
     clearRows();
     setMessage('');
+    setDetail('');
     setPhase('idle');
   };
 
@@ -299,6 +305,7 @@ export function BridgeSection({ active, incoming }: { active: boolean; incoming?
               {message}
             </p>
           )}
+          {detail && <p className="bridge-detail">{detail}</p>}
         </div>
         {list}
         {received.length > 1 && (

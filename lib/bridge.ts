@@ -6,14 +6,27 @@
 // - The two exchange a WebRTC offer and answer through a Supabase Realtime
 //   broadcast channel named after the room. That needs the internet for a
 //   moment, and only carries connection details, never files.
-// - The peer connection has no STUN or TURN servers, and every ICE candidate
-//   that isn't on the local network is removed (lanOnlySdp), so the devices
-//   can only reach each other over the shared Wi-Fi. File bytes go straight
-//   between them, encrypted by WebRTC (DTLS).
+// - There is no TURN server, so nothing is ever relayed: file bytes go
+//   straight between the devices, encrypted by WebRTC (DTLS).
+// - A public STUN server tells each device its own addresses. Browsers hide
+//   local IPs behind random `.local` names that many phones and routers can't
+//   look up; STUN adds addresses that work anyway (often the real IPv6).
+// - Same network only: the devices compare the public IPv4 STUN saw. If it
+//   matches, they're behind the same router and every candidate may be used
+//   (traffic stays inside the router). If not, only local-network candidates
+//   are kept (lanOnlySdp), so devices on different networks can't connect.
 
 import type { SupabaseClient, RealtimeChannel } from '@supabase/supabase-js';
 import { cleanFileName } from './limits';
-import { chunkSize, lanOnlySdp, parseBridgeMessage, type BridgeMessage } from './bridge-protocol';
+import {
+  chunkSize,
+  describeCandidates,
+  lanOnlySdp,
+  parseBridgeMessage,
+  publicIpv4s,
+  sharePublicIp,
+  type BridgeMessage,
+} from './bridge-protocol';
 
 export type BridgeStatus = 'signaling' | 'connecting' | 'connected' | 'closed' | 'failed';
 
@@ -28,7 +41,8 @@ export type BridgeTransfer = {
 };
 
 export type BridgeCallbacks = {
-  onStatus: (status: BridgeStatus, message?: string) => void;
+  /** detail: technical notes on a failed connection, for troubleshooting. */
+  onStatus: (status: BridgeStatus, message?: string, detail?: string) => void;
   onTransfer: (transfer: BridgeTransfer) => void;
 };
 
@@ -42,6 +56,7 @@ const BUFFER_HIGH = 4 * 1024 * 1024; // pause sending above this much queued
 const BUFFER_LOW = 1024 * 1024;
 const FLUSH_BYTES = 16 * 1024 * 1024; // received bytes gathered into a Blob, which the browser can keep on disk
 const PROGRESS_MS = 120;
+const ICE_SERVERS: RTCIceServer[] = [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun.cloudflare.com:3478'] }];
 
 const NOT_SAME_WIFI =
   "Couldn't reach the other device. Both need to be on the same Wi-Fi (guest and public networks often block this).";
@@ -72,6 +87,22 @@ function waitForIce(pc: RTCPeerConnection): Promise<void> {
     const timer = setTimeout(done, ICE_GATHER_MS);
     pc.addEventListener('icegatheringstatechange', check);
   });
+}
+
+/** This device's public IPv4 as STUN servers see it, from a throwaway connection. */
+async function discoverPublicIpv4s(): Promise<string[]> {
+  let pc: RTCPeerConnection | null = null;
+  try {
+    pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
+    pc.createDataChannel('probe');
+    await pc.setLocalDescription(await pc.createOffer());
+    await waitForIce(pc);
+    return publicIpv4s(pc.localDescription?.sdp ?? '');
+  } catch {
+    return [];
+  } finally {
+    pc?.close();
+  }
 }
 
 type Incoming = {
@@ -162,6 +193,7 @@ export class Bridge {
       this.after(WAIT_FOR_SCAN_MS, () => this.status === 'signaling' && this.fail('The QR code expired. Show a new one.'));
     } else {
       this.setStatus('connecting');
+      this.ownPublic = discoverPublicIpv4s(); // ready by the time the offer comes
       this.after(CONNECT_TIMEOUT_MS, () => this.status !== 'connected' && this.fail(this.pc ? NOT_SAME_WIFI : NO_HOST));
       this.repeat(() => !this.pc && this.signal('join', { from: this.me }));
     }
@@ -207,6 +239,11 @@ export class Bridge {
   private peerId: string | null = null;
   private offerSdp: string | null = null;
   private answered = false;
+  // Guest: this device's public IPv4s, looked up while waiting for the offer.
+  private ownPublic: Promise<string[]> = Promise.resolve([]);
+  // Notes for the error details.
+  private sameRouter: boolean | null = null;
+  private remoteSdp: string | null = null;
 
   private async onJoin(payload: { from?: unknown }) {
     if (typeof payload?.from !== 'string') return;
@@ -228,15 +265,18 @@ export class Bridge {
       return this.fail(NOT_SAME_WIFI);
     }
     if (this.status !== 'connecting') return;
-    this.offerSdp = lanOnlySdp(this.pc!.localDescription!.sdp);
+    // Sent whole: the guest needs our public IPv4 to compare. Each side filters what it receives.
+    this.offerSdp = this.pc!.localDescription!.sdp;
     this.signal('offer', { to: this.peerId, sdp: this.offerSdp });
   }
 
   private async onAnswer(payload: { from?: unknown; sdp?: unknown }) {
     if (this.answered || payload?.from !== this.peerId || typeof payload.sdp !== 'string' || !this.pc) return;
     this.answered = true;
+    this.sameRouter = sharePublicIp(publicIpv4s(this.offerSdp ?? ''), publicIpv4s(payload.sdp));
+    this.remoteSdp = this.sameRouter ? payload.sdp : lanOnlySdp(payload.sdp);
     try {
-      await this.pc.setRemoteDescription({ type: 'answer', sdp: lanOnlySdp(payload.sdp) });
+      await this.pc.setRemoteDescription({ type: 'answer', sdp: this.remoteSdp });
     } catch {
       this.fail(NOT_SAME_WIFI);
     }
@@ -245,24 +285,28 @@ export class Bridge {
   // Guest
   private async onOffer(payload: { to?: unknown; sdp?: unknown }) {
     if (payload?.to !== this.me || typeof payload.sdp !== 'string' || this.pc) return;
+    const offer = payload.sdp;
     const pc = this.createPeer();
     pc.ondatachannel = (e) => this.attachChannel(e.channel);
     try {
-      await pc.setRemoteDescription({ type: 'offer', sdp: lanOnlySdp(payload.sdp) });
+      this.sameRouter = sharePublicIp(await this.ownPublic, publicIpv4s(offer));
+      this.remoteSdp = this.sameRouter ? offer : lanOnlySdp(offer);
+      await pc.setRemoteDescription({ type: 'offer', sdp: this.remoteSdp });
       await pc.setLocalDescription(await pc.createAnswer());
       await waitForIce(pc);
     } catch {
       return this.fail(NOT_SAME_WIFI);
     }
     if (this.status !== 'connecting') return;
-    const sdp = lanOnlySdp(pc.localDescription!.sdp);
+    // Not behind the same router: offer only local addresses, so the host's check agrees.
+    const sdp = this.sameRouter ? pc.localDescription!.sdp : lanOnlySdp(pc.localDescription!.sdp);
     // Repeat until connected, in case a broadcast is lost.
     this.repeat(() => this.status === 'connecting' && this.signal('answer', { from: this.me, sdp }));
   }
 
   private createPeer(): RTCPeerConnection {
-    // No ICE servers: only addresses on this network are ever tried.
-    const pc = new RTCPeerConnection({ iceServers: [] });
+    // STUN only, never TURN: nothing is relayed through a server.
+    const pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
     this.pc = pc;
     let lostTimer: ReturnType<typeof setTimeout> | undefined;
     pc.onconnectionstatechange = () => {
@@ -431,16 +475,29 @@ export class Bridge {
 
   // ── Plumbing ───────────────────────────────────────────
 
-  private setStatus(status: BridgeStatus, message?: string) {
+  private setStatus(status: BridgeStatus, message?: string, detail?: string) {
     this.status = status;
-    this.cb.onStatus(status, message);
+    this.cb.onStatus(status, message, detail);
   }
 
   private fail(message: string) {
     if (this.status === 'closed' || this.status === 'failed') return;
     if (this.status === 'connected') return this.close(message);
+    const detail = this.pc ? this.describe() : undefined;
     this.teardown();
-    this.setStatus('failed', message);
+    this.setStatus('failed', message, detail);
+  }
+
+  /** e.g. "ice checking · here: 2 mdns, 1 srflx · there: 1 mdns · same router: no" */
+  private describe(): string {
+    const pc = this.pc!;
+    const router = this.sameRouter === null ? '?' : this.sameRouter ? 'yes' : 'no';
+    return [
+      `ice ${pc.iceConnectionState}`,
+      `here: ${describeCandidates(pc.localDescription?.sdp)}`,
+      `there: ${describeCandidates(this.remoteSdp)}`,
+      `same router: ${router}`,
+    ].join(' · ');
   }
 
   private after(ms: number, fn: () => void) {

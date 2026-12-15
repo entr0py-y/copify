@@ -768,6 +768,13 @@ textarea.field {
   white-space: nowrap;
 }
 
+.bridge-detail {
+  margin-top: 8px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--faint);
+}
+
 .bridge-status--failed {
   color: var(--error);
 }

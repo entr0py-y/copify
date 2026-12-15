@@ -3,11 +3,14 @@ import {
   bridgeLink,
   chunkSize,
   createRoomId,
+  describeCandidates,
   isLanAddress,
   isValidRoomId,
   lanOnlySdp,
   parseBridgeLink,
   parseBridgeMessage,
+  publicIpv4s,
+  sharePublicIp,
 } from '@/lib/bridge-protocol';
 
 describe('room ids and links', () => {
@@ -98,5 +101,28 @@ describe('chunkSize', () => {
     expect(chunkSize(Infinity)).toBe(64 * 1024);
     expect(chunkSize(262144)).toBe(64 * 1024);
     expect(chunkSize(16384)).toBe(16384);
+  });
+});
+
+describe('same-router check', () => {
+  const sdp = [
+    'a=candidate:1 1 udp 2122260223 abc.local 54321 typ host generation 0',
+    'a=candidate:2 1 udp 1686052607 81.2.3.4 54324 typ srflx raddr 0.0.0.0 rport 0',
+    'a=candidate:3 1 udp 1686052607 2a02:1234::5 54325 typ srflx raddr :: rport 0',
+  ].join('\r\n');
+
+  it('reads public IPv4s', () => {
+    expect(publicIpv4s(sdp)).toEqual(['81.2.3.4']);
+  });
+
+  it('compares them', () => {
+    expect(sharePublicIp(['81.2.3.4'], ['9.9.9.9', '81.2.3.4'])).toBe(true);
+    expect(sharePublicIp(['81.2.3.4'], ['9.9.9.9'])).toBe(false);
+    expect(sharePublicIp([], [])).toBe(false);
+  });
+
+  it('describes candidates', () => {
+    expect(describeCandidates(sdp)).toBe('1 mdns, 2 srflx');
+    expect(describeCandidates('')).toBe('none');
   });
 });

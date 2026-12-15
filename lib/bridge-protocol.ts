@@ -111,3 +111,42 @@ export function chunkSize(maxMessageSize: number | null | undefined): number {
   if (!Number.isFinite(maxMessageSize) || maxMessageSize <= 0) return preferred;
   return Math.min(preferred, maxMessageSize);
 }
+
+/** The public IPv4 addresses a STUN server saw (server-reflexive candidates) in an SDP. */
+export function publicIpv4s(sdp: string): string[] {
+  const found = new Set<string>();
+  for (const line of sdp.split(/\r?\n/)) {
+    if (!line.startsWith('a=candidate:')) continue;
+    const parts = line.split(' ');
+    const address = parts[4] ?? '';
+    if (parts[parts.indexOf('typ') + 1] === 'srflx' && /^\d{1,3}(\.\d{1,3}){3}$/.test(address)) found.add(address);
+  }
+  return [...found];
+}
+
+/**
+ * True when two devices reach the internet from the same public IPv4: they
+ * are behind the same router. Then every candidate can be used, and traffic
+ * still stays inside the router. Otherwise the connection is limited to
+ * local addresses (lanOnlySdp).
+ */
+export function sharePublicIp(a: string[], b: string[]): boolean {
+  return a.some((ip) => b.includes(ip));
+}
+
+/** "2 local, 1 public" style summary of an SDP's candidates, for error details. */
+export function describeCandidates(sdp: string | undefined | null): string {
+  const counts: Record<string, number> = {};
+  for (const line of (sdp ?? '').split(/\r?\n/)) {
+    if (!line.startsWith('a=candidate:')) continue;
+    const parts = line.split(' ');
+    const type = parts[parts.indexOf('typ') + 1];
+    const address = parts[4] ?? '';
+    const key = type === 'host' ? (address.endsWith('.local') ? 'mdns' : address.includes(':') ? 'ip6' : 'ip4') : type;
+    counts[key] = (counts[key] ?? 0) + 1;
+  }
+  const text = Object.entries(counts)
+    .map(([k, n]) => `${n} ${k}`)
+    .join(', ');
+  return text || 'none';
+}
