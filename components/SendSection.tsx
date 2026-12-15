@@ -10,6 +10,7 @@ import {
   MAX_ITEMS,
   MAX_TOTAL_BYTES,
   MAX_UPLOAD_LABEL,
+  PARALLEL_PARTS,
   partSizes,
   fileExtension,
   formatBytes,
@@ -326,8 +327,16 @@ export function SendSection({ shared }: { shared?: SharedPayload | null }) {
         setUploaded((n) => n + 1);
       }
     };
-    // Encrypting holds a part in memory twice: fewer at once when encrypting.
-    await Promise.all(Array.from({ length: Math.min(key ? 2 : 3, targets.length) }, worker));
+    // Parts are small (see PART_BYTES), so even encrypted ones can go up several at a time.
+    try {
+      await Promise.all(Array.from({ length: Math.min(PARALLEL_PARTS, targets.length) }, worker));
+    } catch (err) {
+      // One part failed: stop the others instead of sending parts nobody will use.
+      next = targets.length;
+      abortersRef.current.forEach((abort) => abort());
+      abortersRef.current.clear();
+      throw err;
+    }
 
     const res = await fetch(`/api/transfers/${created.code}/ready`, {
       method: 'POST',

@@ -4,7 +4,7 @@ import { useEffect, useState } from 'react';
 
 export type TransferStatus = 'uploading' | 'waiting' | 'consumed' | 'expired';
 
-const POLL_MS = 2000;
+const POLL_MS = 1000; // how soon the sender sees it was received
 
 /**
  * Polls the sender-only status endpoint until the transfer is received or

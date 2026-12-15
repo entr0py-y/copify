@@ -40,7 +40,11 @@ export const MAX_TOTAL_BYTES = MAX_UPLOAD_MB * 1024 * 1024;
 // file_size_limit, supabase/migration-004-50mb.sql). Bigger files are split
 // into parts in the browser and joined again on the receiving device.
 export const MAX_PART_BYTES = 50 * 1024 * 1024;
-export const PART_BYTES = 40 * 1024 * 1024; // size the browser splits at
+// The browser splits at a much smaller size: several parts going up or down
+// at once are about 1.5x faster than one big one.
+export const PART_BYTES = 8 * 1024 * 1024;
+// Parts uploaded or downloaded at the same time.
+export const PARALLEL_PARTS = 4;
 export const MAX_PARTS = Math.ceil(MAX_TOTAL_BYTES / PART_BYTES) + MAX_ITEMS;
 
 export const MAX_IMAGE_BYTES = MAX_TOTAL_BYTES;

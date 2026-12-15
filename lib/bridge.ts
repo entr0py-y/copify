@@ -50,8 +50,10 @@ const SIGNAL_TIMEOUT_MS = 10_000; // to join the Realtime channel
 const WAIT_FOR_SCAN_MS = 10 * 60_000; // how long a QR code stays up
 const CONNECT_TIMEOUT_MS = 25_000; // from scan to an open data channel
 const RESEND_MS = 1500; // repeat join and answer messages until they get through
-const ICE_GATHER_MS = 4000;
-const READ_SLICE = 1024 * 1024; // bytes read from a file at a time
+const ICE_GATHER_MS = 4000; // most to wait for connection details
+const ICE_SETTLE_MS = 400; // after the first STUN answer, wait this long for the rest
+const OFFER_FRESH_MS = 90_000; // the host's offer is made in advance; older than this, it's made again
+const READ_SLICE = 4 * 1024 * 1024; // bytes read from a file at a time (the next is read while one is sent)
 const BUFFER_HIGH = 4 * 1024 * 1024; // pause sending above this much queued
 const BUFFER_LOW = 1024 * 1024;
 const FLUSH_BYTES = 16 * 1024 * 1024; // received bytes gathered into a Blob, which the browser can keep on disk
@@ -75,17 +77,36 @@ function randomId(): string {
   return Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => b.toString(16).padStart(2, '0')).join('');
 }
 
-function waitForIce(pc: RTCPeerConnection): Promise<void> {
+const SRFLX_IPV4 = / \d{1,3}(?:\.\d{1,3}){3} \d+ typ srflx/;
+
+/**
+ * Waits until the connection's own addresses are known. Gathering can take
+ * seconds to finish (a STUN server that never answers on some network
+ * interface), but everything useful arrives early: local addresses at once,
+ * then the STUN answers. So this stops shortly after the first STUN answer.
+ * `ipv4Only`: stop at the first public IPv4, which is all the probe needs.
+ */
+function waitForIce(pc: RTCPeerConnection, { ipv4Only = false } = {}): Promise<void> {
   if (pc.iceGatheringState === 'complete') return Promise.resolve();
   return new Promise((resolve) => {
+    let settle: ReturnType<typeof setTimeout> | undefined;
     const done = () => {
       clearTimeout(timer);
+      clearTimeout(settle);
       pc.removeEventListener('icegatheringstatechange', check);
+      pc.removeEventListener('icecandidate', onCandidate);
       resolve();
     };
     const check = () => pc.iceGatheringState === 'complete' && done();
+    const onCandidate = (e: RTCPeerConnectionIceEvent) => {
+      const line = e.candidate?.candidate ?? '';
+      if (settle || !line.includes(' typ srflx')) return;
+      if (ipv4Only && !SRFLX_IPV4.test(line)) return;
+      settle = setTimeout(done, ipv4Only ? 50 : ICE_SETTLE_MS);
+    };
     const timer = setTimeout(done, ICE_GATHER_MS);
     pc.addEventListener('icegatheringstatechange', check);
+    pc.addEventListener('icecandidate', onCandidate);
   });
 }
 
@@ -96,7 +117,7 @@ async function discoverPublicIpv4s(): Promise<string[]> {
     pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
     pc.createDataChannel('probe');
     await pc.setLocalDescription(await pc.createOffer());
-    await waitForIce(pc);
+    await waitForIce(pc, { ipv4Only: true });
     return publicIpv4s(pc.localDescription?.sdp ?? '');
   } catch {
     return [];
@@ -182,6 +203,10 @@ export class Bridge {
   // ── Setup ──────────────────────────────────────────────
 
   private async start() {
+    // Work that doesn't need the other device starts now, alongside joining
+    // the room, so less is left to do once it shows up.
+    if (this.role === 'host') this.offerReady = this.prepareOffer();
+    else this.ownPublic = discoverPublicIpv4s(); // ready by the time the offer comes
     try {
       await this.openChannel();
     } catch {
@@ -193,7 +218,6 @@ export class Bridge {
       this.after(WAIT_FOR_SCAN_MS, () => this.status === 'signaling' && this.fail('The QR code expired. Show a new one.'));
     } else {
       this.setStatus('connecting');
-      this.ownPublic = discoverPublicIpv4s(); // ready by the time the offer comes
       this.after(CONNECT_TIMEOUT_MS, () => this.status !== 'connected' && this.fail(this.pc ? NOT_SAME_WIFI : NO_HOST));
       this.repeat(() => !this.pc && this.signal('join', { from: this.me }));
     }
@@ -237,6 +261,8 @@ export class Bridge {
 
   // Host: the first device to scan becomes the peer; everyone after is ignored.
   private peerId: string | null = null;
+  private offerReady: Promise<void> = Promise.resolve();
+  private offerMadeAt = 0;
   private offerSdp: string | null = null;
   private answered = false;
   // Guest: this device's public IPv4s, looked up while waiting for the offer.
@@ -257,10 +283,12 @@ export class Bridge {
     this.after(CONNECT_TIMEOUT_MS, () => this.status !== 'connected' && this.fail(NOT_SAME_WIFI));
 
     try {
-      const pc = this.createPeer();
-      this.attachChannel(pc.createDataChannel('copify', { ordered: true }));
-      await pc.setLocalDescription(await pc.createOffer());
-      await waitForIce(pc);
+      // Made while the QR code was up. If it waited long, the network may have changed.
+      if (Date.now() - this.offerMadeAt > OFFER_FRESH_MS) {
+        this.dropPeer();
+        this.offerReady = this.prepareOffer();
+      }
+      await this.offerReady;
     } catch {
       return this.fail(NOT_SAME_WIFI);
     }
@@ -268,6 +296,32 @@ export class Bridge {
     // Sent whole: the guest needs our public IPv4 to compare. Each side filters what it receives.
     this.offerSdp = this.pc!.localDescription!.sdp;
     this.signal('offer', { to: this.peerId, sdp: this.offerSdp });
+  }
+
+  /** Host: the connection and its offer, ready before anyone scans. */
+  private prepareOffer(): Promise<void> {
+    this.offerMadeAt = Date.now();
+    const ready = (async () => {
+      const pc = this.createPeer();
+      this.attachChannel(pc.createDataChannel('copify', { ordered: true }));
+      await pc.setLocalDescription(await pc.createOffer());
+      await waitForIce(pc);
+    })();
+    ready.catch(() => {}); // reported when the offer is needed
+    return ready;
+  }
+
+  private dropPeer() {
+    if (this.dc) {
+      this.dc.onopen = this.dc.onclose = this.dc.onmessage = null;
+      this.dc.close();
+    }
+    if (this.pc) {
+      this.pc.onconnectionstatechange = null;
+      this.pc.close();
+    }
+    this.dc = null;
+    this.pc = null;
   }
 
   private async onAnswer(payload: { from?: unknown; sdp?: unknown }) {
@@ -360,14 +414,22 @@ export class Bridge {
     send({ t: 'file', id, name: file.name, size: file.size, type: file.type });
     this.emitOut(id, file, 0, 'sending');
 
+    // The next slice is read from disk while this one is sent.
+    const read = (offset: number) => {
+      const slice = file.slice(offset, offset + READ_SLICE).arrayBuffer();
+      slice.catch(() => {}); // reported when it's awaited
+      return slice;
+    };
     let last = 0;
     try {
+      let ahead = read(0);
       for (let offset = 0; offset < file.size; offset += READ_SLICE) {
-        const bytes = new Uint8Array(await file.slice(offset, offset + READ_SLICE).arrayBuffer());
+        const bytes = new Uint8Array(await ahead);
+        if (offset + READ_SLICE < file.size) ahead = read(offset + READ_SLICE);
         for (let i = 0; i < bytes.length; i += step) {
           if (dc.bufferedAmount > BUFFER_HIGH) await this.drained(dc);
           if (dc.readyState !== 'open') throw new Error('closed');
-          dc.send(bytes.slice(i, i + step));
+          dc.send(bytes.subarray(i, i + step));
         }
         const now = Date.now();
         if (now - last > PROGRESS_MS) {
@@ -528,17 +590,7 @@ export class Bridge {
     this.timers.forEach(clearTimeout);
     this.timers.clear();
     this.stopSignaling();
-    if (this.dc) {
-      this.dc.onclose = null;
-      this.dc.onmessage = null;
-      this.dc.close();
-    }
-    if (this.pc) {
-      this.pc.onconnectionstatechange = null;
-      this.pc.close();
-    }
-    this.dc = null;
-    this.pc = null;
+    this.dropPeer();
     if (this.incoming) this.emitIn(this.incoming, 'failed');
     this.incoming = null;
     for (const job of this.queue.splice(0)) this.emitOut(job.id, job.file, 0, 'failed');

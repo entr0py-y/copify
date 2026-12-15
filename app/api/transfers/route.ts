@@ -25,7 +25,7 @@ import { generateSenderToken, hashSenderToken } from '@/lib/server/sender-token'
 import { errorResponse, tooManyRequests } from '@/lib/server/responses';
 import { maybeCleanup } from '@/lib/server/cleanup';
 import { reportError } from '@/lib/server/alert';
-import { candidateCodes, clashesWithPrefix, releaseStaleCode } from '@/lib/server/pick-code';
+import { chooseCodes, loadCodePlan, releaseStaleCodes } from '@/lib/server/pick-code';
 
 const CREATE_LIMIT = 30; // per IP per window
 const CREATE_WINDOW_MS = 10 * 60 * 1000;
@@ -138,20 +138,28 @@ function parseBody(body: Record<string, unknown>): { insert: Insert; expiresMinu
 }
 
 export async function POST(request: Request) {
-  const limited = await rateLimit(`create:${clientIp(request)}`, CREATE_LIMIT, CREATE_WINDOW_MS);
-  if (!limited.ok) return tooManyRequests(limited.retryAfterSeconds);
-
-  let parsed: ReturnType<typeof parseBody>;
+  let parsed: ReturnType<typeof parseBody> | null = null;
+  let badRequest: Response | null = null;
   try {
     parsed = parseBody(await request.json());
   } catch (error) {
-    if (error instanceof BadRequest) return errorResponse(400, error.code, error.message);
-    return errorResponse(400, 'INVALID_REQUEST', 'Invalid JSON body');
+    badRequest =
+      error instanceof BadRequest
+        ? errorResponse(400, error.code, error.message)
+        : errorResponse(400, 'INVALID_REQUEST', 'Invalid JSON body');
   }
-  const { insert, expiresMinutes } = parsed;
 
   try {
     const supabase = createAdminClient();
+    // Each trip to the database costs a noticeable fraction of a second, so
+    // the rate limit and everything needed to choose a code are read together.
+    const [limited, plan] = await Promise.all([
+      rateLimit(`create:${clientIp(request)}`, CREATE_LIMIT, CREATE_WINDOW_MS),
+      parsed ? loadCodePlan(supabase) : null,
+    ]);
+    if (!limited.ok) return tooManyRequests(limited.retryAfterSeconds);
+    if (!parsed || !plan) return badRequest!;
+    const { insert, expiresMinutes } = parsed;
     after(() => maybeCleanup(supabase));
 
     const senderToken = generateSenderToken();
@@ -159,9 +167,22 @@ export async function POST(request: Request) {
     const minutes = expiresMinutes + (insert.items ? UPLOAD_WINDOW_MINUTES : 0);
     const expires_at = new Date(Date.now() + minutes * 60 * 1000).toISOString();
 
-    for (const code of await candidateCodes(supabase)) {
-      if (await clashesWithPrefix(supabase, code)) continue;
-      if (code.length < 5) await releaseStaleCode(supabase, code);
+    // One signed upload per part: items in order, each item's parts in order.
+    // Their paths are already known, so they're signed while the row is written.
+    const signing = insert.items
+      ? Promise.all(
+          insert.items.flatMap(itemPaths).map((path) =>
+            supabase.storage
+              .from(STORAGE_BUCKET)
+              .createSignedUploadUrl(path)
+              .catch((error: Error) => ({ data: null, error }))
+          )
+        )
+      : null;
+
+    for (const candidate of chooseCodes(plan)) {
+      const { code } = candidate;
+      if (candidate.stale.length > 0) await releaseStaleCodes(supabase, candidate);
       const { data: row, error } = await supabase
         .from('transfers')
         .insert({ ...insert, code, expires_at, sender_token_hash: hashSenderToken(senderToken) })
@@ -172,13 +193,9 @@ export async function POST(request: Request) {
       if (error) throw error;
 
       const created = { code, expires_at, sender_token: senderToken };
-      if (!insert.items) return NextResponse.json(created, { status: 201 });
+      if (!signing) return NextResponse.json(created, { status: 201 });
 
-      // One signed upload per part: items in order, each item's parts in order.
-      const paths = insert.items.flatMap(itemPaths);
-      const signed = await Promise.all(
-        paths.map((path) => supabase.storage.from(STORAGE_BUCKET).createSignedUploadUrl(path))
-      );
+      const signed = await signing;
       const failed = signed.find((s) => s.error || !s.data);
       if (failed) {
         await supabase.from('transfers').delete().eq('id', row.id);

@@ -98,8 +98,9 @@ describe('parseBridgeMessage', () => {
 describe('chunkSize', () => {
   it('picks a safe size', () => {
     expect(chunkSize(undefined)).toBe(16 * 1024);
-    expect(chunkSize(Infinity)).toBe(64 * 1024);
-    expect(chunkSize(262144)).toBe(64 * 1024);
+    expect(chunkSize(Infinity)).toBe(256 * 1024);
+    expect(chunkSize(262144)).toBe(256 * 1024);
+    expect(chunkSize(65536)).toBe(65536);
     expect(chunkSize(16384)).toBe(16384);
   });
 });

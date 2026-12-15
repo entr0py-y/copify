@@ -76,7 +76,7 @@ describe('media types', () => {
 });
 
 describe('splitting big files', () => {
-  it('splits at 40 MB and keeps small files whole', async () => {
+  it('splits at 8 MB and keeps small files whole', async () => {
     const { partSizes, PART_BYTES, MAX_PART_BYTES } = await import('@/lib/limits');
     expect(partSizes(1234)).toEqual([1234]);
     expect(partSizes(PART_BYTES)).toEqual([PART_BYTES]);

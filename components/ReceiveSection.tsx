@@ -1,7 +1,7 @@
 'use client';
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
 import { toPngBlob } from '@/lib/image-prep';
-import { MEDIA_EXTENSIONS, formatBytes, isAllowedMediaType, isVideoType } from '@/lib/limits';
+import { MEDIA_EXTENSIONS, PARALLEL_PARTS, formatBytes, isAllowedMediaType, isVideoType } from '@/lib/limits';
 import { CODE_LENGTHS } from '@/lib/code-generator';
 import { decryptBlob, decryptText, keyFromSecret, type E2EKey } from '@/lib/e2e';
 import type { ClaimResponse } from '@/lib/transfer-types';
@@ -113,28 +113,43 @@ export function ReceiveSection({
         return;
       }
 
-      // Download each item straight from storage, then confirm so it's deleted.
-      // Big files come in parts: download each, decrypt it, and join them.
+      // Download every item straight from storage, then confirm so it's deleted.
+      // Big files come in parts: several download at once, each is decrypted
+      // as soon as it arrives, and they're joined in order.
       const totalBytes = data.items.reduce((sum, item) => sum + item.size_bytes, 0);
-      // Bytes from parts already finished, and from the part in progress.
-      let finished = 0;
       setProgress({ received: 0, total: totalBytes });
-      const files: ReceivedFile[] = [];
-      for (const [i, item] of data.items.entries()) {
-        const type = data.kind === 'image' ? item.mime_type : 'application/octet-stream';
-        const pieces: Blob[] = [];
-        for (const url of item.urls) {
-          let partBytes = 0;
-          const piece = await downloadBlob(url, (loaded) => {
-            partBytes = loaded;
-            setProgress({ received: finished + loaded, total: totalBytes });
+      const types = data.items.map((item) => (data.kind === 'image' ? item.mime_type : 'application/octet-stream'));
+      const pieces: Blob[][] = data.items.map((item) => new Array<Blob>(item.urls.length));
+      const jobs = data.items.flatMap((item, i) => item.urls.map((url, p) => ({ url, i, p })));
+      const loaded = new Array<number>(jobs.length).fill(0);
+      let frame = 0;
+      let next = 0;
+      const worker = async () => {
+        while (next < jobs.length) {
+          const j = next++;
+          const { url, i, p } = jobs[j];
+          const piece = await downloadBlob(url, (bytes) => {
+            loaded[j] = bytes;
+            cancelAnimationFrame(frame);
+            frame = requestAnimationFrame(() =>
+              setProgress({ received: loaded.reduce((a, b) => a + b, 0), total: totalBytes })
+            );
           });
-          finished += partBytes;
-          pieces.push(key && data.encrypted ? await decryptBlob(key.key, piece, type) : piece);
+          pieces[i][p] = key && data.encrypted ? await decryptBlob(key.key, piece, types[i]) : piece;
         }
-        const blob = new Blob(pieces, { type });
-        files.push({ blob, url: URL.createObjectURL(blob), name: nameFor(item.file_name, type, code, i) });
+      };
+      try {
+        await Promise.all(Array.from({ length: Math.min(PARALLEL_PARTS, jobs.length) }, worker));
+      } catch (err) {
+        next = jobs.length; // stop starting parts nobody will use
+        throw err;
+      } finally {
+        cancelAnimationFrame(frame);
       }
+      const files: ReceivedFile[] = data.items.map((item, i) => {
+        const blob = new Blob(pieces[i], { type: types[i] });
+        return { blob, url: URL.createObjectURL(blob), name: nameFor(item.file_name, types[i], code, i) };
+      });
       fetch('/api/receipts', { method: 'POST', headers: { 'x-receipt': data.receipt } }).catch(() => {});
 
       setResult({ kind: data.kind, files, encrypted: data.encrypted });

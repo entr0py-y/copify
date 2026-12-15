@@ -37,7 +37,8 @@ export async function POST(request: Request, { params }: { params: Promise<{ cod
 
   const code = (await params).code.toUpperCase();
   if (!isValidCodeFormat(code)) {
-    await recordMissedClaim();
+    // Counted after answering: the person shouldn't wait for the bookkeeping.
+    after(recordMissedClaim);
     return errorResponse(400, 'INVALID_CODE', 'That code is not valid. Codes never contain 0, O, 1, I, 5 or S.');
   }
   const header = request.headers.get('x-key-hash');
@@ -67,28 +68,25 @@ export async function POST(request: Request, { params }: { params: Promise<{ cod
     if (items.length === 0) throw new Error(`Transfer ${code} has no files`);
 
     // Short-lived links: the browser downloads straight from storage.
+    // The receiver sends the receipt back once it has everything, and the
+    // files are deleted straight away. A transfer many people can receive
+    // keeps its files until it expires, so no receipt is kept for it.
+    // Both are written at the same time: each trip to the database is slow.
     const paths = items.flatMap(itemPaths);
-    const { data: signed, error: signError } = await supabase.storage
-      .from(STORAGE_BUCKET)
-      .createSignedUrls(paths, DOWNLOAD_LINK_SECONDS);
+    const receipt = generateSenderToken();
+    const [{ data: signed, error: signError }, receiptResult] = await Promise.all([
+      supabase.storage.from(STORAGE_BUCKET).createSignedUrls(paths, DOWNLOAD_LINK_SECONDS),
+      claimed.multi_use
+        ? null
+        : supabase.from('transfers').update({ receipt_hash: hashSenderToken(receipt) }).eq('id', claimed.id),
+    ]);
     if (signError || !signed) throw signError ?? new Error('No download links returned');
+    if (receiptResult?.error) throw receiptResult.error;
     const urlFor = (path: string) => {
       const url = signed[paths.indexOf(path)]?.signedUrl;
       if (!url) throw new Error(`No download link for ${path}`);
       return url;
     };
-
-    // The receiver sends this back once it has everything, and the files are
-    // deleted straight away. A transfer many people can receive keeps its
-    // files until it expires, so no receipt is kept for it.
-    const receipt = generateSenderToken();
-    if (!claimed.multi_use) {
-      const { error: receiptError } = await supabase
-        .from('transfers')
-        .update({ receipt_hash: hashSenderToken(receipt) })
-        .eq('id', claimed.id);
-      if (receiptError) throw receiptError;
-    }
 
     const body: ClaimResponse = {
       kind: claimed.kind,
@@ -116,7 +114,7 @@ async function explainUnclaimable(code: string, keyHash: string | null) {
     .maybeSingle();
 
   if (!transfer) {
-    await recordMissedClaim();
+    after(recordMissedClaim);
     return errorResponse(404, 'NOT_FOUND', 'Code not found');
   }
   if (transfer.consumed_at) return errorResponse(410, 'CONSUMED', 'This code has already been used');

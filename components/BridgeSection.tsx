@@ -28,6 +28,12 @@ export function BridgeSection({ active, incoming }: { active: boolean; incoming?
 
   useEffect(() => setCanScan(Boolean(navigator.mediaDevices?.getUserMedia)), []);
 
+  // Fetch the code that connects the devices as soon as this tab is opened,
+  // so "Show QR code" and scanning don't wait for it.
+  useEffect(() => {
+    if (active) void import('@supabase/supabase-js').catch(() => {});
+  }, [active]);
+
   // Leaving the tab turns the camera off; a connection stays up.
   useEffect(() => {
     if (!active && phase === 'scanning') setPhase('idle');

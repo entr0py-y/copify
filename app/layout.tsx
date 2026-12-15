@@ -1,4 +1,5 @@
 import type { Metadata, Viewport } from 'next';
+import { preconnect } from 'react-dom';
 import { Inter, Instrument_Serif, JetBrains_Mono } from 'next/font/google';
 import { PwaRegistry } from '@/components/PwaRegistry';
 import './globals.css';
@@ -40,6 +41,9 @@ export const viewport: Viewport = {
 };
 
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
+  // Uploads, downloads and the Wi-Fi handshake all talk to Supabase: open
+  // that connection while the page loads, not on the first click.
+  if (process.env.NEXT_PUBLIC_SUPABASE_URL) preconnect(process.env.NEXT_PUBLIC_SUPABASE_URL, { crossOrigin: 'anonymous' });
   return (
     <html lang="en" className={`${inter.variable} ${instrumentSerif.variable} ${jetbrainsMono.variable}`}>
       <body>
