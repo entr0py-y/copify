@@ -1,8 +1,10 @@
 'use client';
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
+import { createPortal } from 'react-dom';
 import { Bridge, type BridgeStatus, type BridgeTransfer } from '@/lib/bridge';
 import { bridgeLink, createRoomId, parseBridgeLink } from '@/lib/bridge-protocol';
 import { formatBytes } from '@/lib/limits';
+import { toPngBlob } from '@/lib/image-prep';
 import { QrCode } from './QrCode';
 import { QrScanner } from './QrScanner';
 import { FileTile } from './SendSection';
@@ -21,6 +23,7 @@ export function BridgeSection({ active, incoming }: { active: boolean; incoming?
   const [rows, setRows] = useState<Row[]>([]);
   const [canScan, setCanScan] = useState(false);
   const [dragging, setDragging] = useState(false);
+  const [previewId, setPreviewId] = useState<string | null>(null);
   const bridgeRef = useRef<Bridge | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const rowsRef = useRef<Row[]>([]);
@@ -78,12 +81,13 @@ export function BridgeSection({ active, incoming }: { active: boolean; incoming?
 
   const onTransfer = useCallback((t: BridgeTransfer) => {
     // Made here, not in the updater, which React may run twice.
-    const newUrl = t.blob ? URL.createObjectURL(t.blob) : undefined;
+    const blob = t.blob && withMediaType(t.blob, t.name);
+    const newUrl = blob ? URL.createObjectURL(blob) : undefined;
     setRows((prev) => {
       const i = prev.findIndex((r) => r.id === t.id && r.direction === t.direction);
       const old = i >= 0 ? prev[i] : undefined;
       const url = old?.url ?? newUrl;
-      const row: Row = { ...t, blob: t.blob ?? old?.blob, url };
+      const row: Row = { ...t, blob: blob ?? old?.blob, url };
       if (i < 0) return [row, ...prev];
       const next = prev.slice();
       next[i] = row;
@@ -222,11 +226,15 @@ export function BridgeSection({ active, incoming }: { active: boolean; incoming?
     );
   }
 
+  const previewRow = rows.find((r) => r.direction === 'in' && r.id === previewId && r.url && r.blob);
+  const preview = previewRow && <MediaPreview row={previewRow} onClose={() => setPreviewId(null)} />;
+
   const list = rows.length > 0 && (
     <div className="file-list file-list--result bridge-list">
       {rows.map((r) => (
-        <TransferRow key={`${r.direction}-${r.id}`} row={r} />
+        <TransferRow key={`${r.direction}-${r.id}`} row={r} onPreview={() => setPreviewId(r.id)} />
       ))}
+      {preview}
     </div>
   );
 
@@ -367,7 +375,7 @@ export function BridgeSection({ active, incoming }: { active: boolean; incoming?
   );
 }
 
-function TransferRow({ row }: { row: Row }) {
+function TransferRow({ row, onPreview }: { row: Row; onPreview: () => void }) {
   const pct = Math.floor((row.done / Math.max(1, row.size)) * 100);
   const moving = row.status === 'sending' || row.status === 'receiving';
   let status: React.ReactNode;
@@ -398,7 +406,17 @@ function TransferRow({ row }: { row: Row }) {
   return (
     <div className="bridge-row">
       <div className="file-row">
-        <FileTile name={row.name} size={row.size} />
+        {row.status === 'received' && row.url && row.blob && mediaKind(row.blob.type) ? (
+          <button type="button" className="file-tile file-tile--button" onClick={onPreview} aria-label={`Preview ${row.name}`}>
+            <MediaThumb kind={mediaKind(row.blob.type)!} url={row.url} />
+            <span className="file-meta">
+              <span className="file-name">{row.name}</span>
+              <span className="hint">{formatBytes(row.size)} · tap to preview</span>
+            </span>
+          </button>
+        ) : (
+          <FileTile name={row.name} size={row.size} />
+        )}
         {status}
       </div>
       {moving && (
@@ -415,5 +433,146 @@ function TransferRow({ row }: { row: Row }) {
         </div>
       )}
     </div>
+  );
+}
+
+// ── Previews of received photos, videos and audio ─────────
+
+type MediaKind = 'image' | 'video' | 'audio';
+
+/** Types for files the sender's browser didn't label, by extension. */
+const MEDIA_TYPES: Record<string, string> = {
+  jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', gif: 'image/gif', webp: 'image/webp',
+  avif: 'image/avif', heic: 'image/heic', heif: 'image/heif', bmp: 'image/bmp',
+  mp4: 'video/mp4', m4v: 'video/mp4', mov: 'video/quicktime', webm: 'video/webm', '3gp': 'video/3gpp', mkv: 'video/x-matroska',
+  mp3: 'audio/mpeg', m4a: 'audio/mp4', aac: 'audio/aac', wav: 'audio/wav', ogg: 'audio/ogg', oga: 'audio/ogg',
+  opus: 'audio/ogg', flac: 'audio/flac', weba: 'audio/webm',
+};
+
+function mediaKind(type: string): MediaKind | null {
+  const kind = type.split('/')[0];
+  return kind === 'image' || kind === 'video' || kind === 'audio' ? kind : null;
+}
+
+/** Gives an unlabelled photo, video or song its type, so it previews and plays everywhere. */
+function withMediaType(blob: Blob, name: string): Blob {
+  if (mediaKind(blob.type)) return blob;
+  const type = MEDIA_TYPES[name.slice(name.lastIndexOf('.') + 1).toLowerCase()];
+  return type ? new Blob([blob], { type }) : blob;
+}
+
+function MediaThumb({ kind, url }: { kind: MediaKind; url: string }) {
+  return (
+    <span className="file-badge media-thumb" aria-hidden>
+      {kind === 'image' && (
+        // eslint-disable-next-line @next/next/no-img-element -- local blob URL
+        <img src={url} alt="" />
+      )}
+      {kind === 'video' && (
+        <>
+          <video src={`${url}#t=0.1`} muted playsInline preload="metadata" />
+          <span className="thumb-play" />
+        </>
+      )}
+      {kind === 'audio' && (
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none">
+          <path d="M9 18V5l11-2v13" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+          <circle cx="6" cy="18" r="3" stroke="currentColor" strokeWidth="1.6" />
+          <circle cx="17" cy="16" r="3" stroke="currentColor" strokeWidth="1.6" />
+        </svg>
+      )}
+    </span>
+  );
+}
+
+function MediaPreview({ row, onClose }: { row: Row; onClose: () => void }) {
+  const blob = row.blob!;
+  const url = row.url!;
+  const kind = mediaKind(blob.type)!;
+  const [notice, setNotice] = useState('');
+  const closeRef = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    closeRef.current?.focus();
+    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose]);
+
+  useEffect(() => {
+    if (!notice) return;
+    const t = setTimeout(() => setNotice(''), 1800);
+    return () => clearTimeout(t);
+  }, [notice]);
+
+  // Browsers put images on the clipboard as PNG; most can't hold videos or audio at all.
+  const canCopy =
+    typeof ClipboardItem !== 'undefined' &&
+    (kind === 'image' || (typeof ClipboardItem.supports === 'function' && ClipboardItem.supports(blob.type)));
+  const file = new File([blob], row.name, { type: blob.type });
+  const canShare = typeof navigator.canShare === 'function' && navigator.canShare({ files: [file] });
+
+  const copy = async () => {
+    try {
+      // Pass a promise so Safari keeps the tap while the PNG is made.
+      const item = kind === 'image' ? { 'image/png': toPngBlob(blob) } : { [blob.type]: blob };
+      await navigator.clipboard.write([new ClipboardItem(item)]);
+      setNotice('Copied');
+    } catch {
+      setNotice(canShare ? 'Copy failed: try Share' : 'Copy failed: use Save');
+    }
+  };
+
+  const share = async () => {
+    try {
+      await navigator.share({ files: [file] });
+    } catch (err) {
+      if ((err as DOMException)?.name !== 'AbortError') setNotice('Sharing failed: use Save');
+    }
+  };
+
+  return createPortal(
+    <div className="media-preview" role="dialog" aria-modal="true" aria-label={row.name} onClick={(e) => e.target === e.currentTarget && onClose()}>
+      <div className="media-preview-card enter">
+        <div className="row-between media-preview-head">
+          <span className="file-name">{row.name}</span>
+          <button ref={closeRef} className="link" onClick={onClose}>
+            Close
+          </button>
+        </div>
+        {kind === 'image' && (
+          // eslint-disable-next-line @next/next/no-img-element -- local blob URL
+          <img className="media-preview-img" src={url} alt={row.name} />
+        )}
+        {kind === 'video' && <video className="media-preview-img" src={url} controls autoPlay playsInline />}
+        {kind === 'audio' && <audio className="media-preview-audio" src={url} controls autoPlay />}
+        <div className="btn-row">
+          {canCopy && (
+            <button className="btn btn-primary" onClick={copy}>
+              <span key={notice || 'copy'} className="enter">
+                {notice || 'Copy'}
+              </span>
+            </button>
+          )}
+          <a className={`btn ${canCopy ? 'btn-ghost' : 'btn-primary'}`} href={url} download={row.name}>
+            Save
+          </a>
+          {canShare && (
+            <button className="btn btn-ghost" onClick={share}>
+              Share
+            </button>
+          )}
+        </div>
+        {!canCopy && (
+          <p className="hint media-preview-note" role="status">
+            {notice ||
+              `Browsers can't copy ${kind === 'video' ? 'videos' : 'audio'} to the clipboard. ${
+                canShare ? 'Use Share, then Copy.' : 'Save it instead.'
+              }`}
+          </p>
+        )}
+      </div>
+    </div>,
+    document.body
   );
 }
