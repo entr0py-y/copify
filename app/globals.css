@@ -36,7 +36,6 @@
 
 html {
   -webkit-text-size-adjust: 100%;
-  background: var(--paper); /* fills any overscroll and the area behind the status bar */
 }
 
 html,
