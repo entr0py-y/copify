@@ -38,6 +38,9 @@ export const metadata: Metadata = {
 
 export const viewport: Viewport = {
   themeColor: '#f4f0e8',
+  // Let the page run behind the status bar and the home indicator when installed
+  // as an app; the shell pads its content clear of them (see .shell in globals.css).
+  viewportFit: 'cover',
 };
 
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {

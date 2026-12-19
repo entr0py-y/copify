@@ -2,6 +2,7 @@ import type { CSSProperties } from 'react';
 import { HomeClient } from '@/components/HomeClient';
 import { Backdrop } from '@/components/Backdrop';
 import { Logo } from '@/components/Logo';
+import { InstallButton } from '@/components/InstallButton';
 
 export const dynamic = 'force-dynamic';
 
@@ -17,6 +18,7 @@ export default function Home() {
         </a>
         <div className="topbar-end">
           <span className="topbar-note">Free · no sign-up</span>
+          <InstallButton />
           <a
             className="star-link"
             href="https://github.com/entr0py-y/copify"

@@ -36,6 +36,7 @@
 
 html {
   -webkit-text-size-adjust: 100%;
+  background: var(--paper); /* fills any overscroll and the area behind the status bar */
 }
 
 html,
@@ -91,11 +92,16 @@ button:disabled {
   display: flex;
   flex-direction: column;
   padding: 0 20px;
+  /* The background runs edge to edge; content stays clear of the status bar and home indicator. */
+  padding-top: env(safe-area-inset-top);
+  padding-bottom: env(safe-area-inset-bottom);
 }
 
 @media (min-width: 768px) {
   .shell {
     padding: 0 28px;
+    padding-top: env(safe-area-inset-top);
+    padding-bottom: env(safe-area-inset-bottom);
   }
 }
 
@@ -134,6 +140,7 @@ button:disabled {
 }
 
 .topbar-end {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 14px;
@@ -169,6 +176,39 @@ button:disabled {
   color: #b8892f;
 }
 
+/* Install app: the star pill's sibling. The button is a <button>, so it needs the
+   link's font and cursor. The tip opens under it. */
+.install {
+  display: inline-flex;
+}
+
+.install-btn {
+  font: inherit;
+  cursor: pointer;
+}
+
+.install-tip {
+  position: absolute; /* anchored to .topbar-end so it stays on screen on phones */
+  right: 0;
+  top: calc(100% + 10px);
+  z-index: 5;
+  width: 252px;
+  padding: 12px 14px;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--ink-soft);
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  border-radius: 12px;
+  box-shadow: 0 12px 32px rgba(22, 21, 20, 0.14);
+  animation: enter 0.25s var(--ease) both;
+}
+
+.install-tip strong {
+  color: var(--ink);
+  font-weight: 600;
+}
+
 /* Phones: the star button alone; "Free · no sign-up" needs the room. */
 @media (max-width: 520px) {
   .topbar-note {
@@ -177,6 +217,15 @@ button:disabled {
   .star-link {
     height: 30px;
     font-size: 12.5px;
+  }
+  /* Phones: the install button is just its icon. */
+  .install-text {
+    display: none;
+  }
+  .install-btn {
+    width: 30px;
+    justify-content: center;
+    padding: 0;
   }
 }
 
@@ -1475,7 +1524,8 @@ textarea.field {
 
 @media (max-width: 420px) {
   .shell {
-    padding: 0 16px;
+    padding-left: 16px;
+    padding-right: 16px;
   }
   .card {
     padding: 16px 18px 20px;
@@ -1611,7 +1661,7 @@ textarea.field {
     display: none;
   }
   .shell {
-    padding-bottom: 12px;
+    padding-bottom: max(12px, env(safe-area-inset-bottom));
   }
   .seg-option {
     height: 36px;
