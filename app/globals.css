@@ -1767,3 +1767,18 @@ textarea.field {
     transition-duration: 0.01ms !important;
   }
 }
+
+/* Phones: keep the last line clear of the home indicator or Android's gesture bar.
+   Android reports no safe area for the bar, so a minimum gap stands in for it;
+   the installed app, which runs full screen, gets a little more. */
+@media (max-width: 768px) {
+  .shell {
+    padding-bottom: max(16px, env(safe-area-inset-bottom));
+  }
+}
+
+@media (max-width: 768px) and (display-mode: standalone) {
+  .shell {
+    padding-bottom: max(28px, env(safe-area-inset-bottom));
+  }
+}
